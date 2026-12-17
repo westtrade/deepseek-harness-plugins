@@ -1,0 +1,13 @@
+{
+  "name": "dsh-bridge-live-probe",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Test-only DSH plugin: calls the browser_* tools inside a real dsh process and writes what the agent would see",
+  "main": "lib/index.js",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

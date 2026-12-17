@@ -1,0 +1,5 @@
+# Test fixture, not a shipped plugin: `scripts/live-test.mjs` mounts this row
+# into a throwaway profile so the probe runs inside the real dsh process.
+- insert:
+    - id: bridge-live-probe
+      name: dsh-bridge-live-probe

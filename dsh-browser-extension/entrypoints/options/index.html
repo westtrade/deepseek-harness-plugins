@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="ru">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>DSH Browser Bridge</title>
+		<link rel="stylesheet" href="./style.css" />
+	</head>
+	<body>
+		<main class="page">
+			<header class="head">
+				<div class="brand">
+					<span class="logo" aria-hidden="true"></span>
+					<div>
+						<h1>DSH Browser Bridge</h1>
+						<p class="sub">Мост между агентом DeepSeek Harness и этим браузером</p>
+					</div>
+				</div>
+				<div class="status" id="status" data-state="idle">
+					<span class="dot" aria-hidden="true"></span>
+					<span id="status-text">Не подключено</span>
+				</div>
+			</header>
+
+			<section class="card">
+				<h2>Подключение</h2>
+				<p class="hint">
+					Скопируйте ссылку сопряжения в DSH: панель <strong>Browser bridge</strong> в боковой панели →
+					кнопка «Скопировать ссылку». Вставьте её сюда целиком — адрес и ключ разделятся сами.
+				</p>
+				<label class="field">
+					<span>Ссылка сопряжения</span>
+					<input id="pairing" type="text" spellcheck="false" autocomplete="off"
+						placeholder="ws://127.0.0.1:3080/api/browser-bridge/socket?key=…" />
+				</label>
+				<div class="row">
+					<button id="connect" class="primary" type="button">Подключиться</button>
+					<button id="disconnect" type="button">Отключиться</button>
+					<label class="check">
+						<input id="autoconnect" type="checkbox" checked />
+						<span>Подключаться при запуске браузера</span>
+					</label>
+				</div>
+				<p class="notice" id="notice" hidden></p>
+				<dl class="facts">
+					<div><dt>Сервер</dt><dd id="fact-server">—</dd></div>
+					<div><dt>Подключено</dt><dd id="fact-since">—</dd></div>
+					<div><dt>Методов</dt><dd id="fact-methods">—</dd></div>
+				</dl>
+			</section>
+
+			<section class="card">
+				<h2>Что агент может делать</h2>
+				<ul class="caps">
+					<li><strong>История</strong> — поиск по посещениям, недавние страницы, все визиты адреса</li>
+					<li><strong>Закладки</strong> — дерево, поиск, папки, создание, правка, удаление</li>
+					<li><strong>Вкладки</strong> — список, открытие, закрытие, переключение, перезагрузка, переходы, недавно закрытые и их восстановление, группы</li>
+					<li><strong>Содержимое</strong> — чтение страницы в markdown, снимок интерактивных элементов, запросы по CSS, клики, ввод, формы и их отправка</li>
+					<li><strong>Код</strong> — выполнение JavaScript в странице и произвольные команды Chrome DevTools Protocol</li>
+					<li><strong>Скриншоты</strong> — видимая область, вся страница, отдельный элемент</li>
+				</ul>
+			</section>
+
+			<section class="card">
+				<h2>Если не подключается</h2>
+				<ol class="steps">
+					<li>DSH запущен и панель «Browser bridge» показывает статус «ожидает расширение».</li>
+					<li>Ссылка скопирована из той же панели — ключ меняется при ротации.</li>
+					<li>Порт из ссылки открыт: <code>curl http://127.0.0.1:3080/api/browser-bridge/status</code> отвечает JSON.</li>
+					<li>Если DSH слушает <code>0.0.0.0</code>, вместо <code>127.0.0.1</code> можно указать адрес машины — но только в доверенной сети.</li>
+				</ol>
+			</section>
+
+			<footer class="foot">
+				<span id="version">v0.1.0</span>
+				<span>Протокол 1 · WebSocket</span>
+			</footer>
+		</main>
+		<script type="module" src="./main.ts"></script>
+	</body>
+</html>

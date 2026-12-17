@@ -1,0 +1,25 @@
+{
+  "name": "dsh-browser-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Browser side of the DSH browser bridge: a WXT extension that lets a DSH agent read history, bookmarks and tabs, drive pages, run code and take screenshots",
+  "scripts": {
+    "dev": "wxt",
+    "dev:firefox": "wxt -b firefox",
+    "build": "wxt build",
+    "build:firefox": "wxt build -b firefox",
+    "zip": "wxt zip",
+    "zip:firefox": "wxt zip -b firefox",
+    "package": "wxt zip && wxt zip -b firefox",
+    "compile": "tsc --noEmit",
+    "icons": "node scripts/make-icons.mjs",
+    "test": "node scripts/contract-test.mjs && node scripts/e2e-test.mjs",
+    "test:live": "node scripts/live-test.mjs",
+    "postinstall": "wxt prepare"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "wxt": "^0.21.5"
+  }
+}
