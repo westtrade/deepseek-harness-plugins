@@ -324,6 +324,24 @@ try {
 		await rm(catchDir, { recursive: true, force: true });
 	}
 
+	// The owner of a job survives an edit and a restart, so a chat keeps its
+	// own schedules after the host is restarted.
+	const ownerDir = await mkdtemp(path.join(tmpdir(), 'cron-owner-'));
+	try {
+		const ownerFile = path.join(ownerDir, 'cron.json');
+		const ownerStore = await openJobStore({ file: ownerFile });
+		const owned = { ...normalizeJob({ name: 'Владелец', expression: '0 * * * *', timeZone: 'UTC', workspacePath: dir, prompt: 'p' }, undefined, NOW), id: 'owned', createdBy: 'session-alice' };
+		await ownerStore.put(owned);
+		const edited = normalizeJob({ name: 'Владелец 2' }, ownerStore.get('owned'), NOW + 1000);
+		await ownerStore.put({ ...edited, id: 'owned', createdAt: ownerStore.get('owned').createdAt });
+		const reopenedOwner = await openJobStore({ file: ownerFile });
+		ok('an edit keeps the owner', reopenedOwner.get('owned').createdBy === 'session-alice', String(reopenedOwner.get('owned').createdBy));
+		ok('the owner round-trips on disk', jobView(reopenedOwner.get('owned')).createdBy === 'session-alice');
+		ok('a job with no owner stays ownerless', jobView(normalizeJob({ name: 'Человек', expression: '0 * * * *', timeZone: 'UTC', workspacePath: dir, prompt: 'p' }, undefined, NOW)).createdBy === null);
+	} finally {
+		await rm(ownerDir, { recursive: true, force: true });
+	}
+
 	// The flag survives a round trip through the store file.
 	const flagDir = await mkdtemp(path.join(tmpdir(), 'cron-flag-'));
 	try {

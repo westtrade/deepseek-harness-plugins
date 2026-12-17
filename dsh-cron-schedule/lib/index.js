@@ -470,7 +470,8 @@ export async function apply(ctx, config = {}) {
 			...(base.lastStatus === null ? {} : { lastStatus: base.lastStatus }),
 			...(base.lastSessionId === null ? {} : { lastSessionId: base.lastSessionId }),
 			...(base.lastError === null ? {} : { lastError: base.lastError }),
-			...(base.lastNote === null || base.lastNote === undefined ? {} : { lastNote: base.lastNote })
+			...(base.lastNote === null || base.lastNote === undefined ? {} : { lastNote: base.lastNote }),
+			...(base.createdBy === null ? {} : { createdBy: base.createdBy })
 		};
 	}
 
@@ -1078,7 +1079,8 @@ function registerTools(ctx, deps) {
 				lastStatus: { type: 'string', enum: ['started', 'succeeded', 'skipped', 'failed'] },
 				lastSessionId: { type: 'string' },
 				lastError: { type: 'string' },
-				lastNote: { type: 'string' }
+				lastNote: { type: 'string' },
+				createdBy: { type: 'string', description: 'The chat that created this schedule; absent when a person made it in the panel.' }
 			}
 		};
 		const listOutput = {
@@ -1102,11 +1104,14 @@ function registerTools(ctx, deps) {
 
 		register({
 			name: 'cron_list',
-			description: 'List every cron schedule: id, on/off, cron expression, human description, next run time, and the workspace directory each job runs in.',
-			parameters: {},
+			description: 'List cron schedules: id, on/off, cron expression, human description, next run time, and the workspace directory each job runs in. By default it lists the schedules this chat created (plus the ones a person made in the panel); pass all: true only when the person asked you to look at every schedule.',
+			parameters: {
+				all: { type: 'boolean', description: 'List every schedule in the deployment, including the ones other chats created. Only when the person asked for that.' }
+			},
 			output: listOutput,
-			async execute() {
-				return { jobs: store.list().map(toolJob) };
+			async execute(args, exec) {
+				const mine = exec?.agent?.id;
+				return { jobs: store.list().filter((job) => args?.all === true || isMine(job, mine)).map(toolJob) };
 			}
 		});
 
@@ -1179,7 +1184,10 @@ function registerTools(ctx, deps) {
 				// The person's allow-list is the policy for AI-created jobs too: a
 				// model outside it is refused here as well as on the HTTP route.
 				const job = normalizeJob(source, undefined, Date.now(), allowedModels(), await routableEntries());
-				const stored = await store.put(job);
+				// Remember which chat made this schedule: `cron_list`, `cron_update`,
+				// `cron_delete` and `cron_run` keep a chat to its own, while a job a
+				// person made in the panel (no owner) stays everybody's business.
+				const stored = await store.put({ ...job, ...(exec?.agent?.id === undefined ? {} : { createdBy: exec.agent.id }) });
 				await scheduler.reschedule(stored.id);
 				const fresh = store.get(stored.id);
 				return {
@@ -1198,10 +1206,93 @@ function registerTools(ctx, deps) {
 		});
 
 		register({
+			name: 'cron_update',
+			description: 'Change one cron schedule this chat created: turn it on or off, retime it, rewrite its task, or point it at another folder. Only the fields you pass change; everything else stays as it is. Use cron_list first to see what is there, and cron_describe when you are unsure about a new expression.',
+			parameters: {
+				id: { type: 'string', required: true, description: 'Schedule id (or exact name) from cron_list.' },
+				name: { type: 'string', description: 'New short human label.' },
+				expression: { type: 'string', description: 'New standard 5-field cron expression.' },
+				timeZone: { type: 'string', description: 'New IANA time zone for the expression.' },
+				workspacePath: { type: 'string', description: 'New absolute directory the scheduled chat runs in.' },
+				prompt: { type: 'string', description: 'New task text delivered on every run.' },
+				initialPrompt: { type: 'string', description: 'New setup brief, delivered once into the chat the job creates.' },
+				enabled: { type: 'boolean', description: 'Turn the schedule on (true) or off (false).' },
+				gate: {
+					type: 'object',
+					additionalProperties: false,
+					description: 'Replace the board gate: only run when the named Markdown section has open tasks.',
+					properties: {
+						file: { type: 'string', description: 'Board file, relative to workspacePath (or absolute).' },
+						heading: { type: 'string', description: 'Level-two heading to count open tasks in.' }
+					}
+				},
+				model: {
+					type: 'object',
+					additionalProperties: false,
+					description: 'Model the scheduled chat runs on. Call cron_models first and pick an entry from that list.',
+					properties: {
+						provider: { type: 'string', required: true, description: 'Provider id, exactly as cron_models reports it.' },
+						model: { type: 'string', required: true, description: 'Model id, exactly as cron_models reports it.' }
+					}
+				},
+				all: { type: 'boolean', description: 'Allow changing a schedule another chat created. Only when the person explicitly asked for that.' }
+			},
+			output: {
+				schema: {
+					type: 'object',
+					additionalProperties: false,
+					required: ['id', 'name', 'expression', 'enabled', 'workspacePath', 'alwaysNewChat'],
+					properties: {
+						id: { type: 'string' },
+						name: { type: 'string' },
+						expression: { type: 'string' },
+						enabled: { type: 'boolean' },
+						workspacePath: { type: 'string' },
+						alwaysNewChat: { type: 'boolean' },
+						nextRunAt: { type: 'number' },
+						sessionId: { type: 'string' },
+						provider: { type: 'string' },
+						model: { type: 'string' }
+					}
+				},
+				render: (_args, value) => text(`Updated cron schedule ${value.id} ("${value.name}"): ${value.expression}, ${value.enabled ? 'on' : 'off'}, next run ${value.nextRunAt === undefined ? 'never' : new Date(value.nextRunAt).toISOString()} in ${value.workspacePath}.`)
+			},
+			async execute(args, exec) {
+				const wanted = String(args.id);
+				const existing = findJob(wanted);
+				if (existing === undefined) throw new Error(`no cron schedule matching "${wanted}"; call cron_list to see the schedules this chat has`);
+				refuseForeign(existing, exec, args?.all);
+				const source = { ...args };
+				delete source.id;
+				delete source.all;
+				// The unattended catch-up switch is the person's alone; an edit from
+				// a model must never raise it, and `normalizeJob` already keeps the
+				// stored value.
+				delete source.autoCatchUp;
+				const next = normalizeJob(source, existing, Date.now(), allowedModels(), await routableEntries());
+				const stored = await store.put({ ...next, id: existing.id, createdAt: existing.createdAt });
+				await scheduler.reschedule(stored.id);
+				const fresh = store.get(stored.id);
+				return {
+					id: fresh.id,
+					name: fresh.name,
+					expression: fresh.expression,
+					enabled: fresh.enabled,
+					workspacePath: fresh.workspacePath,
+					alwaysNewChat: fresh.alwaysNewChat === true,
+					...(fresh.nextRunAt === undefined ? {} : { nextRunAt: fresh.nextRunAt }),
+					...(fresh.sessionId === undefined ? {} : { sessionId: fresh.sessionId }),
+					...(fresh.model === undefined ? {} : { provider: fresh.model.provider, model: fresh.model.model })
+				};
+			}
+		});
+
+		register({
 			name: 'cron_delete',
 			description: 'Delete one cron schedule by its id or its exact name. The schedule stops firing immediately; chats it already started are untouched.',
 			parameters: {
-				id: { type: 'string', required: true, description: 'Schedule id from cron_list or cron_create. An exact, unique schedule name is accepted too.' }
+				id: { type: 'string', required: true, description: 'Schedule id from cron_list or cron_create. An exact, unique schedule name is accepted too.' },
+				all: { type: 'boolean', description: 'Allow deleting a schedule another chat created. Only when the person explicitly asked for that.' }
 			},
 			output: {
 				schema: {
@@ -1215,10 +1306,11 @@ function registerTools(ctx, deps) {
 				},
 				render: (_args, value) => text(value.deleted ? `Deleted cron schedule ${value.id}.` : `No cron schedule matching ${value.id}.`)
 			},
-			async execute(args) {
+			async execute(args, exec) {
 				const wanted = String(args.id);
 				const existing = findJob(wanted);
 				if (existing === undefined) return { deleted: false, id: wanted };
+				refuseForeign(existing, exec, args?.all);
 				const deleted = await store.delete(existing.id);
 				scheduler.rearm();
 				return { deleted, id: existing.id };
@@ -1229,7 +1321,8 @@ function registerTools(ctx, deps) {
 			name: 'cron_run',
 			description: 'Start one cron schedule immediately, out of band, without changing when it fires next. Useful to test a schedule right after creating it. The answer names the chat the run wrote into, so you can point the person at it.',
 			parameters: {
-				id: { type: 'string', required: true, description: 'Schedule id from cron_list or cron_create. An exact, unique schedule name is accepted too.' }
+				id: { type: 'string', required: true, description: 'Schedule id from cron_list or cron_create. An exact, unique schedule name is accepted too.' },
+				all: { type: 'boolean', description: 'Allow running a schedule another chat created. Only when the person explicitly asked for that.' }
 			},
 			output: {
 				schema: {
@@ -1248,10 +1341,11 @@ function registerTools(ctx, deps) {
 					? `Started cron schedule ${value.id} now: ${value.lastStatus === 'succeeded' ? `the run went into chat ${value.sessionId ?? '(unknown)'}` : `the run ${value.lastStatus ?? 'did not finish'}${value.lastError === undefined ? '' : `: ${value.lastError}`}`}.`
 					: `No cron schedule matching ${value.id}.`)
 			},
-			async execute(args) {
+			async execute(args, exec) {
 				const wanted = String(args.id);
 				const existing = findJob(wanted);
 				if (existing === undefined) return { started: false, id: wanted };
+				refuseForeign(existing, exec, args?.all);
 				await scheduler.runNow(existing.id);
 				// The run is synchronous here, so the stored record already knows its
 				// outcome: report it instead of making the model call cron_list again.
@@ -1437,5 +1531,25 @@ function registerTools(ctx, deps) {
 			throw new Error(`${matches.length} schedules are named "${wanted}": ${matches.map((job) => job.id).join(', ')} — pass the id instead`);
 		}
 		return matches[0];
+	}
+
+	/**
+	 * Whether a chat may act on one schedule.
+	 *
+	 * A job a person made in the panel has no owner and stays everybody's
+	 * business; a job a chat created belongs to that chat, so two chats running
+	 * on different workspaces cannot disable each other's timers by accident.
+	 * `all: true` is the deliberate way out — the model passes it only when the
+	 * person asked for a schedule it did not create.
+	 */
+	function isMine(job, mine) {
+		return job.createdBy === undefined || job.createdBy === mine;
+	}
+
+	/** Refuse a schedule another chat owns, with the way out spelled out. */
+	function refuseForeign(job, exec, all) {
+		if (all === true) return;
+		if (isMine(job, exec?.agent?.id)) return;
+		throw new Error(`schedule "${job.name}" (${job.id}) was created by another chat; this chat manages only the schedules it made. If the person explicitly asked you to change it, pass all: true.`);
 	}
 }

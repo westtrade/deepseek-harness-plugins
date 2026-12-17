@@ -311,6 +311,10 @@ export function normalizeJob(input, base, now, allowed, available) {
 		...(model === undefined ? {} : { model }),
 		createdAt: base?.createdAt ?? now,
 		updatedAt: now,
+		// Who made this schedule. Set by the tool that created it (see
+		// `cron_create`) and preserved across edits, so a chat can be held to its
+		// own schedules while the person's own jobs stay everybody's business.
+		...(base?.createdBy === undefined ? {} : { createdBy: base.createdBy }),
 		// Bookkeeping written by a run (see runner.js): which chat has the setup
 		// brief, and which version of it. An edit must not forget it, or every
 		// edit would re-send the brief on the next run.
@@ -373,6 +377,7 @@ export function jobView(job, locale = 'ru', now = Date.now()) {
 		model: job.model === undefined || job.model === null ? null : { provider: job.model.provider, model: job.model.model },
 		createdAt: job.createdAt,
 		updatedAt: job.updatedAt,
+		createdBy: job.createdBy ?? null,
 		nextRunAt: job.nextRunAt ?? null,
 		lastRunAt: job.lastRunAt ?? null,
 		lastStatus: job.lastStatus ?? null,
@@ -424,6 +429,7 @@ function reviveJob(raw) {
 			: {}),
 		createdAt: Number.isFinite(raw.createdAt) ? raw.createdAt : Date.now(),
 		updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now(),
+		...(typeof raw.createdBy === 'string' && raw.createdBy !== '' ? { createdBy: raw.createdBy } : {}),
 		...(Number.isFinite(raw.nextRunAt) ? { nextRunAt: raw.nextRunAt } : {}),
 		...(Number.isFinite(raw.lastRunAt) ? { lastRunAt: raw.lastRunAt } : {}),
 		...(typeof raw.lastStatus === 'string' ? { lastStatus: raw.lastStatus } : {}),

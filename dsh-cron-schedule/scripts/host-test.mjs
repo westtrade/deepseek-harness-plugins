@@ -391,8 +391,8 @@ try {
 	ok('settings route registered', host.routes.has('exact:/api/cron-schedule/settings'), [...host.routes.keys()].join(' '));
 	ok('job prefix route registered', host.routes.has('prefix:/api/cron-schedule/jobs'));
 	ok('board prefix route registered', host.routes.has('prefix:/api/cron-schedule/board'), [...host.routes.keys()].join(' '));
-	ok('seven AI tools registered', host.tools.size === 7, [...host.tools.keys()].join(','));
-	for (const toolName of ['cron_list', 'cron_create', 'cron_delete', 'cron_run', 'cron_chats', 'cron_models', 'cron_describe']) {
+	ok('eight AI tools registered', host.tools.size === 8, [...host.tools.keys()].join(','));
+	for (const toolName of ['cron_list', 'cron_create', 'cron_update', 'cron_delete', 'cron_run', 'cron_chats', 'cron_models', 'cron_describe']) {
 		ok(`tool ${toolName} present`, host.tools.has(toolName));
 	}
 	ok('scheduler stop effect registered', host.effects.includes('cron-schedule: scheduler stop'));
@@ -410,7 +410,7 @@ try {
 	ok('manifest route registered', manifestRoute !== undefined);
 	const manifest = await call(manifestRoute.handler, 'GET', '/api/cron-schedule/manifest');
 	ok('manifest 200', manifest.status === 200, String(manifest.status));
-	ok('manifest lists every tool', Array.isArray(manifest.body.tools) && manifest.body.tools.length === 7, JSON.stringify(manifest.body.tools?.map((tool) => tool.name)));
+	ok('manifest lists every tool', Array.isArray(manifest.body.tools) && manifest.body.tools.length === 8, JSON.stringify(manifest.body.tools?.map((tool) => tool.name)));
 	ok('manifest tools carry descriptions', manifest.body.tools.every((tool) => typeof tool.description === 'string' && tool.description.length > 40));
 	ok('manifest documents the job fields', typeof manifest.body.job?.expression === 'string' && typeof manifest.body.job?.workspacePath === 'string' && typeof manifest.body.job?.prompt === 'string');
 	ok('manifest flags the human-only route', manifest.body.endpoints?.some((entry) => entry.method === 'POST' && entry.path === '/api/cron-schedule/settings' && entry.humanOnly === true));
@@ -1175,6 +1175,42 @@ try {
 	ok('store survives restart', restarted.list().length === restartedOnDisk, `got ${restarted.list().length} want ${restartedOnDisk}`);
 	ok('restart keeps job fields', restarted.list().every((entry) => typeof entry.prompt === 'string' && entry.timeZone.length > 0));
 
+	// --- a chat manages only the schedules it created ---
+	const alice = { signal: new AbortController().signal, agent: { id: 'session-alice', session: { header: { cwd: dir } } } };
+	const bob = { signal: new AbortController().signal, agent: { id: 'session-bob', session: { header: { cwd: dir } } } };
+	const aliceJob = await host.tools.get('cron_create').execute(
+		{ name: 'alice timer', expression: '0 7 * * *', workspacePath: path.join(dir, 'alice'), prompt: 'alice work' },
+		alice
+	);
+	const aliceList = await host.tools.get('cron_list').execute({}, alice);
+	ok('a schedule remembers the chat that made it', aliceList.jobs.some((job) => job.id === aliceJob.id && job.createdBy === 'session-alice'), JSON.stringify(aliceList.jobs));
+	const bobList = await host.tools.get('cron_list').execute({}, bob);
+	ok('another chat does not list it', !bobList.jobs.some((job) => job.id === aliceJob.id));
+	const bobAll = await host.tools.get('cron_list').execute({ all: true }, bob);
+	ok('all: true shows the whole deployment', bobAll.jobs.some((job) => job.id === aliceJob.id));
+	const refusal = async (toolName, args, exec) => {
+		try {
+			await host.tools.get(toolName).execute(args, exec);
+			return undefined;
+		} catch (error) {
+			return String(error?.message ?? error);
+		}
+	};
+	const updateRefusal = await refusal('cron_update', { id: aliceJob.id, enabled: false }, bob);
+	ok('another chat cannot update it', /created by another chat/.test(updateRefusal ?? ''), String(updateRefusal));
+	const runRefusal = await refusal('cron_run', { id: aliceJob.id }, bob);
+	ok('another chat cannot run it', /created by another chat/.test(runRefusal ?? ''), String(runRefusal));
+	const deleteRefusal = await refusal('cron_delete', { id: aliceJob.id }, bob);
+	ok('another chat cannot delete it', /created by another chat/.test(deleteRefusal ?? ''), String(deleteRefusal));
+	const toggled = await host.tools.get('cron_update').execute({ id: aliceJob.id, enabled: false }, alice);
+	ok('its creator can turn it off', toggled.enabled === false && toggled.id === aliceJob.id, JSON.stringify(toggled));
+	const retimed = await host.tools.get('cron_update').execute({ id: aliceJob.id, expression: '30 8 * * *', name: 'alice timer v2' }, alice);
+	ok('its creator can retime and rename it', retimed.expression === '30 8 * * *' && retimed.name === 'alice timer v2', JSON.stringify(retimed));
+	const afterEditList = await host.tools.get('cron_list').execute({}, alice);
+	ok('an edit keeps the owner', afterEditList.jobs.some((job) => job.id === aliceJob.id && job.createdBy === 'session-alice'));
+	const removedByBob = await host.tools.get('cron_delete').execute({ id: aliceJob.id, all: true }, bob);
+	ok('all: true lets another chat delete it', removedByBob.deleted === true);
+
 	// --- every tool's output schema accepts what execute returned ---
 	for (const [toolName, definition] of host.tools) {
 		const value = await definition.execute(
@@ -1182,6 +1218,8 @@ try {
 				? { name: 'schema check', expression: '0 5 * * *', workspacePath: path.join(dir, 'schema'), prompt: 'p' }
 				: toolName === 'cron_delete' || toolName === 'cron_run'
 					? { id: staleId }
+					: toolName === 'cron_update'
+						? { id: staleId, enabled: false }
 					: toolName === 'cron_describe'
 						? { expression: '0 1 * * *' }
 						: {},
