@@ -445,9 +445,9 @@ export function apply(ctx, config = {}) {
 	const installHandler = (req, res) => mutate(req, res, 'install');
 	const removeHandler = (req, res) => mutate(req, res, 'remove');
 
-	ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: CATALOG_PATH, handler: catalogHandler }), 'plugin-showcase: catalog route');
-	ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: INSTALLED_PATH, handler: installedHandler }), 'plugin-showcase: installed route');
-	ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: STARS_PATH, handler: starsHandler }), 'plugin-showcase: stars route');
-	ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: INSTALL_PATH, handler: installHandler }), 'plugin-showcase: install route');
-	ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: REMOVE_PATH, handler: removeHandler }), 'plugin-showcase: remove route');
+	ctx.effect(() => ctx.webServer.register({ auth: 'anonymous', kind: 'exact', path: CATALOG_PATH, handler: catalogHandler }), 'plugin-showcase: catalog route');
+	ctx.effect(() => ctx.webServer.register({ auth: 'anonymous', kind: 'exact', path: INSTALLED_PATH, handler: installedHandler }), 'plugin-showcase: installed route');
+	ctx.effect(() => ctx.webServer.register({ auth: 'anonymous', kind: 'exact', path: STARS_PATH, handler: starsHandler }), 'plugin-showcase: stars route');
+	ctx.effect(() => ctx.webServer.register({ auth: 'anonymous', kind: 'exact', path: INSTALL_PATH, handler: installHandler }), 'plugin-showcase: install route');
+	ctx.effect(() => ctx.webServer.register({ auth: 'anonymous', kind: 'exact', path: REMOVE_PATH, handler: removeHandler }), 'plugin-showcase: remove route');
 }

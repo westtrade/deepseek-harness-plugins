@@ -163,9 +163,14 @@ ok('the title renders the copy', title.component({ t }).children.includes('tab.t
 // --- the panel watcher that keeps files + board side by side ---------------
 ok('the watcher is registered as an effect', host.effects.includes('excalidraw: tab pairing'), host.effects.join(' | '));
 const opened = [];
-const surfaces = { 'session-123': { layout: { expanded: true, tabs: { 'tab-1': { kind: 'files' } } } } };
+// The public face of `ctx.sidebarRight` in DSH 0.3.0-rc.3: the session on
+// screen, whether the column is expanded, and the open-tab inventory. There is
+// no `binding` and no `surfaces` — reaching into them was the old bug.
+const panel = { sessionId: 'session-123', expanded: true, tabs: [{ sessionId: 'session-123', tabId: 'tab-1', kind: 'files', contentId: 'sidebar://files' }] };
 host.ctx.sidebarRight = {
-	binding: { sessionId: 'session-123', surfaces },
+	mounted: { getSnapshot: () => panel.sessionId, subscribe: () => () => {} },
+	isExpanded: () => panel.expanded,
+	openTabs: { getSnapshot: () => panel.tabs, subscribe: () => () => {} },
 	openTab: (kind) => opened.push(kind)
 };
 // Run the poll once by hand: the effect registered a real interval.
@@ -175,16 +180,38 @@ ok('files is focused last, so the strip opens on it', opened[opened.length - 1] 
 
 // A collapsed panel must not be opened behind the person's back.
 opened.length = 0;
-surfaces['session-123'].layout.expanded = false;
+panel.expanded = false;
 await new Promise((resolve) => setTimeout(resolve, 500));
 ok('a collapsed panel is left alone', opened.length === 0, opened.join(','));
 
 // Re-opening pairs again (the edge), and an already paired panel is untouched.
 opened.length = 0;
-surfaces['session-123'].layout.expanded = true;
-surfaces['session-123'].layout.tabs = { 'tab-1': { kind: 'files' }, 'tab-2': { kind: 'excalidraw' } };
+panel.expanded = true;
+panel.tabs = [
+	{ sessionId: 'session-123', tabId: 'tab-1', kind: 'files', contentId: 'sidebar://files' },
+	{ sessionId: 'session-123', tabId: 'tab-2', kind: 'excalidraw', contentId: 'sidebar://excalidraw' }
+];
 await new Promise((resolve) => setTimeout(resolve, 500));
 ok('a paired panel is not touched again', opened.length === 0, opened.join(','));
+
+// Another chat's tabs are not this chat's: a board open elsewhere must not stop
+// the pairing here, and this chat's own list is the only one consulted.
+opened.length = 0;
+panel.tabs = [{ sessionId: 'session-999', tabId: 'tab-9', kind: 'excalidraw', contentId: 'sidebar://excalidraw' }];
+panel.expanded = false;
+await new Promise((resolve) => setTimeout(resolve, 400));
+panel.expanded = true;
+await new Promise((resolve) => setTimeout(resolve, 500));
+ok('a board open in another chat still pairs this one', opened.join(',') === 'files,excalidraw,files', opened.join(','));
+
+// A deployment that cannot report its tabs is left alone rather than guessed at.
+opened.length = 0;
+delete host.ctx.sidebarRight.openTabs;
+panel.expanded = false;
+await new Promise((resolve) => setTimeout(resolve, 400));
+panel.expanded = true;
+await new Promise((resolve) => setTimeout(resolve, 500));
+ok('an unknowable tab list is not guessed at', opened.length === 0, opened.join(','));
 
 console.log(`client: pass=${pass} fail=${fail}`);
 // The plugin arms a polling interval; dispose the effects so the process ends.

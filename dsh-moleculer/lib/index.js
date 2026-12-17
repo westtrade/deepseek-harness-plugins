@@ -293,6 +293,7 @@ export async function apply(ctx) {
 
 	// --- the panel's read surface ---
 	ctx.effect(() => ctx.webServer.register({
+		auth: 'anonymous',
 		kind: 'exact',
 		path: STATE_PATH,
 		handler: (req, res) => {
@@ -357,6 +358,7 @@ export async function apply(ctx) {
 	}
 
 	ctx.effect(() => ctx.webServer.register({
+		auth: 'anonymous',
 		kind: 'exact',
 		path: MCP_PATH,
 		handler: async (req, res) => {

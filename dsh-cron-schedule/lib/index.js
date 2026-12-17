@@ -984,31 +984,37 @@ export async function apply(ctx, config = {}) {
 	};
 
 	ctx.effect(() => ctx.webServer.register({
+		auth: 'anonymous',
 		kind: 'exact',
 		path: CHATS_PATH,
 		handler: chatsHandler
 	}), 'cron-schedule: chats route');
 	ctx.effect(() => ctx.webServer.register({
+		auth: 'anonymous',
 		kind: 'exact',
 		path: MANIFEST_PATH,
 		handler: manifestHandler
 	}), 'cron-schedule: manifest route');
 	ctx.effect(() => ctx.webServer.register({
+		auth: 'anonymous',
 		kind: 'prefix',
 		path: BOARD_PATH_PREFIX.slice(0, -1),
 		handler: boardHandler
 	}), 'cron-schedule: board route');
 	ctx.effect(() => ctx.webServer.register({
+		auth: 'anonymous',
 		kind: 'exact',
 		path: SETTINGS_PATH,
 		handler: settingsHandler
 	}), 'cron-schedule: settings route');
 	ctx.effect(() => ctx.webServer.register({
+		auth: 'anonymous',
 		kind: 'exact',
 		path: JOBS_PATH,
 		handler: jobsHandler
 	}), 'cron-schedule: jobs route');
 	ctx.effect(() => ctx.webServer.register({
+		auth: 'anonymous',
 		kind: 'prefix',
 		path: JOBS_PATH,
 		handler: jobHandler

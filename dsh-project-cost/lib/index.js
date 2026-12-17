@@ -214,16 +214,19 @@ export function apply(ctx, config = {}) {
 	};
 
 	ctx.effect(() => ctx.webServer.register({
+		auth: 'anonymous',
 		kind: 'exact',
 		path: REPORT_PATH,
 		handler
 	}), 'project-cost: report route');
 	ctx.effect(() => ctx.webServer.register({
+		auth: 'anonymous',
 		kind: 'exact',
 		path: PRICES_PATH,
 		handler: pricesHandler
 	}), 'project-cost: prices route');
 	ctx.effect(() => ctx.webServer.register({
+		auth: 'anonymous',
 		kind: 'exact',
 		path: BALANCE_PATH,
 		handler: balanceHandler

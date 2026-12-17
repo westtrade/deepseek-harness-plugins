@@ -80,21 +80,41 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
-		 * Whether the panel is showing this chat with less than the pair of tabs.
+		 * The kinds of the tabs this chat has open in the right panel.
+		 *
+		 * `ctx.sidebarRight.openTabs` is the public inventory of open occurrences
+		 * (`{sessionId, tabId, kind, contentId}`), readable without mounting their
+		 * content. Its snapshot covers saved and adopted sessions, so the caller
+		 * filters to one session.
+		 *
+		 * @param ctx - client root context carrying the sidebar controller.
+		 * @param sessionId - the session whose tabs to list.
+		 * @returns the kinds, or undefined when this DSH cannot report them.
+		 */
+		function openKinds(ctx, sessionId) {
+			const source = ctx.sidebarRight?.openTabs;
+			if (source === undefined || source === null || typeof source.getSnapshot !== "function") return undefined;
+			const tabs = source.getSnapshot();
+			if (!Array.isArray(tabs)) return undefined;
+			return tabs
+				.filter((tab) => tab !== null && typeof tab === "object" && tab.sessionId === sessionId)
+				.map((tab) => tab.kind);
+		}
+
+		/**
+		 * Whether this chat has less than the pair of tabs open.
 		 *
 		 * The sidebar seeds exactly ONE page when an empty column expands, and it
 		 * seeds the compass page as soon as two tab types are registered. This
 		 * plugin therefore contributes no guide entry — files stays the seed — and
 		 * this predicate decides when the board still has to join it.
 		 *
-		 * @param surface - the session's sidebar surface, or undefined.
 		 * @param kinds - the tab kinds to keep side by side.
-		 * @returns true when the column is open and a tab of the pair is missing.
+		 * @param present - the kinds currently open, or undefined when unknowable.
+		 * @returns true when a tab of the pair is missing.
 		 */
-		function needsPairing(surface, kinds) {
-			if (surface === undefined || surface === null) return false;
-			if (surface.layout?.expanded !== true) return false;
-			const present = Object.values(surface.layout.tabs ?? {}).map((tab) => tab.kind);
+		function needsPairing(kinds, present) {
+			if (!Array.isArray(present)) return false;
 			return kinds.some((kind) => !present.includes(kind));
 		}
 
@@ -128,11 +148,15 @@ window.__ModuleLoader__.load({
 		/**
 		 * Watch the right panel and pair the tabs when it opens.
 		 *
-		 * The client services expose no “panel expanded” event — the sidebar owns
-		 * its layout store privately — so this reads the controller's live binding,
-		 * which the seat refreshes on every commit. The poll only looks at two
-		 * fields, and acts on the collapsed → expanded edge, so closing the board
-		 * tab while the panel stays open is respected instead of undone.
+		 * The client services expose no “panel expanded” event, so this reads the
+		 * controller's own answers — `mounted` for the session on screen,
+		 * `isExpanded()` for the column, `openTabs` for what is in it — and acts on
+		 * the collapsed → expanded edge, so closing the board tab while the panel
+		 * stays open is respected instead of undone.
+		 *
+		 * Nothing here reaches into a store or a layout: these three are the whole
+		 * public surface of `ctx.sidebarRight`, and a deployment without them
+		 * simply leaves the panel alone.
 		 *
 		 * @param ctx - client root context carrying the sidebar controller.
 		 */
@@ -140,14 +164,15 @@ window.__ModuleLoader__.load({
 			const kinds = ["files", TAB_KIND];
 			const wasOpen = new Map();
 			const timer = setInterval(() => {
-				const binding = ctx.sidebarRight?.binding;
-				if (binding === undefined || binding === null) return;
-				const surface = binding.surfaces?.[binding.sessionId];
-				const open = surface?.layout?.expanded === true;
-				const was = wasOpen.get(binding.sessionId) === true;
-				wasOpen.set(binding.sessionId, open);
+				const sidebar = ctx.sidebarRight;
+				if (sidebar === undefined || sidebar === null) return;
+				const sessionId = sidebar.mounted?.getSnapshot?.();
+				if (typeof sessionId !== "string" || sessionId === "") return;
+				const open = sidebar.isExpanded?.() === true;
+				const was = wasOpen.get(sessionId) === true;
+				wasOpen.set(sessionId, open);
 				if (!open || was) return;
-				if (!needsPairing(surface, kinds)) return;
+				if (!needsPairing(kinds, openKinds(ctx, sessionId))) return;
 				pairTabs(ctx, kinds);
 			}, 300);
 			ctx.effect(() => () => clearInterval(timer), "excalidraw: tab pairing");

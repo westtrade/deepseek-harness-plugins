@@ -337,16 +337,19 @@ export async function apply(ctx, config = {}) {
 	};
 
 	ctx.effect(() => ctx.webServer.register({
+		auth: 'anonymous',
 		kind: 'exact',
 		path: VECTORS_PATH,
 		handler: vectorsHandler
 	}), 'goal-vector: vectors route');
 	ctx.effect(() => ctx.webServer.register({
+		auth: 'anonymous',
 		kind: 'prefix',
 		path: VECTORS_PATH,
 		handler: vectorHandler
 	}), 'goal-vector: vector route');
 	ctx.effect(() => ctx.webServer.register({
+		auth: 'anonymous',
 		kind: 'exact',
 		path: SELECTION_PATH,
 		handler: selectionHandler

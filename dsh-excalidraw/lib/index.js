@@ -457,6 +457,7 @@ export async function apply(ctx, config = {}) {
 	};
 
 	ctx.effect(() => ctx.webServer.register({
+		auth: 'anonymous',
 		kind: 'prefix',
 		path: BASE_PATH,
 		handler: (req, res) => {
