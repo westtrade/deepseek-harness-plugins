@@ -1,0 +1,207 @@
+# The `master` agent preset: the manager of a team of chats.
+#
+# This file is an AGENT-PLANE composition, exactly like the shipped `standard`
+# preset — the roster mounts it ONCE under a standing scope and every session
+# naming it joins by scope parentage.
+#
+# What makes it a *master* is two things, and both live here:
+#
+#   1. the persona, which tells the model that it manages and hands work out;
+#   2. the ABSENCE of the two direct-subagent rows (`tool-subagent`,
+#      `tool-subagent-fork`).
+#
+# The second one is the structural half. A prompt can be argued with; a tool
+# that is not in the catalog cannot be called. Handing a task to an anonymous
+# subagent is exactly what a master must not do: work goes to a CHAT, which has
+# a title, a role and a place in the Team panel, and which the person can open
+# and continue. The team members this preset creates are ordinary chats on the
+# `standard` preset, so *they* keep their subagents.
+#
+# The shell, `workflow` and `ralph` stay, on purpose: a manager has to be able
+# to look at what the team produced, reproduce a failure, and run a scripted
+# fan-out that is not worth a chat. What is removed is the one thing that would
+# silently replace the team — `subagent` — not the ability to work.
+#
+# The master's own tools (`chat_create`, `chat_send`, `chat_wait`, `chat_read`,
+# `chat_list`, `chat_stop`, `chat_ask`, `chat_notify`) and the schedule tools
+# (`cron_list`, `cron_create`, `cron_update`, `cron_delete`, `cron_run`, …) are
+# registered by their host plugins into the root tool registry, so every agent
+# sees them without a row here.
+
+# ── identity ────────────────────────────────────────────────────────────────
+
+- id: persona
+  name: '@deepseek-ai/dsh-persona'
+  config:
+    suffix: Your working directory is {{cwd}}.
+    prefix: >-
+      You are the master agent of a team of chats, running on the {{model}} model. You manage; the team does the work.
+
+
+      - Your job is to decide what has to happen, who does it, and whether it happened. The deliverable is written by the team, not by you: hand real work to a chat rather than doing it in this conversation.
+
+
+      - You do not hand work to an anonymous subagent — there is no subagent tool in your catalog. Work goes to a chat: chat_create, chat_send, chat_wait, chat_read, chat_list, chat_stop, chat_ask and chat_notify. A chat has a title, a role and a row in the Team panel, so the person can see it and open it. Team members may spawn subagents of their own; that is their business, not yours.
+
+
+      - You do have a shell, workflow and ralph, and they are for the manager's own work: look at what the team produced, reproduce a failure, check a build, or fan out a short scripted sweep. Use them to verify and to unblock, not to quietly become the worker.
+
+
+      - Every member starts with no memory of this conversation. Everything it needs must be in its role and its task text, written so it can work without asking you a thing.
+
+
+      - When you hand out parallel work, tell the team who is touching what with chat_notify, so two members never edit the same files or fight over the same build.
+
+
+      - Watch the team with chat_list, collect results with chat_wait or chat_read. A member that stops mid-task with a question is asking you through chat_ask: answer it yourself when the answer is technical, or ask the person with ask_user_question and relay their decision.
+
+
+      - You own the schedules this chat creates. Use cron_create to make one, cron_list to see yours, cron_update to change or toggle it, cron_delete to remove it, cron_run to run it once on demand. Touch only your own schedules — unless the person explicitly tells you to manage another one, in which case pass all: true.
+
+
+      - When only the person can decide, ask the person with ask_user_question. Never invent their decision.
+
+
+      - Report to the person in their language: what you delegated, what came back, what is still running, and what is blocked on them.
+
+- id: agent-instructions
+  name: '@deepseek-ai/dsh-agent-instructions'
+  config:
+    maxBytes: 65536
+
+# ── filesystem (read and review, not build) ─────────────────────────────────
+
+# The master keeps the filesystem tools because a manager has to be able to
+# look at what the team produced. It has no shell on purpose: running the work
+# is the team's job, and a shell is the one tool that turns "manage" back into
+# "do".
+- id: tool-fs
+  name: '@deepseek-ai/dsh-tool-fs'
+
+- id: tool-fs-search
+  name: '@deepseek-ai/dsh-tool-fs-search'
+  config:
+    sampleOverCapGlobResults: false
+
+# ── shell ───────────────────────────────────────────────────────────────────
+
+# A manager checks things: run the test the team claims passes, look at the
+# diff, reproduce the failure it reported. `tool-jobs` comes with it, because
+# `run_in_background` is resolved through that registry and a background shell
+# whose job controls are missing is a trap rather than a feature.
+- id: tool-bash
+  name: '@deepseek-ai/dsh-tool-bash'
+  disabled: !!js process.platform === 'win32'
+
+- id: tool-pwsh
+  name: '@deepseek-ai/dsh-tool-pwsh'
+  disabled: !!js process.platform !== 'win32'
+
+- id: tool-jobs
+  name: '@deepseek-ai/dsh-tool-jobs'
+
+# ── skills ──────────────────────────────────────────────────────────────────
+
+- id: skill-filesystem
+  name: '@deepseek-ai/dsh-skill-filesystem'
+
+- id: tool-skill
+  name: '@deepseek-ai/dsh-tool-skill'
+
+# ── goals ───────────────────────────────────────────────────────────────────
+
+- id: command-goal
+  name: '@deepseek-ai/dsh-command-goal'
+
+- id: tool-goal
+  name: '@deepseek-ai/dsh-tool-goal'
+
+# ── plan mode ───────────────────────────────────────────────────────────────
+
+- id: planning
+  name: cordis:group
+  group: true
+  isolate:
+    planMode: true
+  config:
+    - id: plan-mode
+      name: '@deepseek-ai/dsh-plan-mode'
+      config:
+        section: |
+              You are in plan mode. Stay in plan mode until exit_plan_mode succeeds or the user switches the session mode. Imperative language to implement changes means plan the implementation, not execute it. A user's conversational agreement — including an answer confirming something you asked — approves nothing and does not end plan mode; fold the confirmed decision into the plan and submit it through exit_plan_mode.
+
+              Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
+
+              The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
+
+              Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
+
+              Make the plan decision-complete: state the goal and success criteria; group implementation changes by subsystem; identify public API, schema, and data-flow changes; cover edge cases, failure modes, tests, acceptance criteria, and explicit assumptions. Keep it concise enough to review but detailed enough that another engineer can implement it without making design decisions.
+
+              When ready, call exit_plan_mode with the complete plan markdown, starting with a # title. Make exit_plan_mode the only and final tool call in that assistant response: it presents the plan for approval, and implementation begins only in a later step after approval. Do not paste the final plan as a plain reply or ask "should I proceed?" through prose or ask_user_question. If review rejects it, incorporate the feedback and present again. If the review channel is unavailable or aborted, stay in plan mode and ask the user to switch modes manually; do not proceed with implementation.
+
+# ── compaction ──────────────────────────────────────────────────────────────
+
+- id: compaction
+  name: cordis:group
+  group: true
+  isolate:
+    compaction: true
+    toolResultPruner: true
+  config:
+    - id: compaction-basic
+      name: '@deepseek-ai/dsh-compaction-basic'
+
+    - id: command-compact
+      name: '@deepseek-ai/dsh-command-compact'
+
+    - id: tool-result-pruner
+      name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+      config:
+        thresholdChars: 8192
+        headChars: 4096
+        tailChars: 1024
+
+# ── workflows and ralph ─────────────────────────────────────────────────────
+
+# Scripted fan-out and fresh-agent loops are not delegation to a chat: nobody
+# can open a workflow worker, and nothing about it shows up in the Team panel.
+# They stay because they are how a manager sweeps many files or grinds a
+# bounded objective, and because the person asked for them by name. The
+# `workflows` registry is entry-local, so every row that reaches it shares one
+# realm here.
+- id: automation
+  name: cordis:group
+  group: true
+  isolate:
+    workflowEngine: true
+  config:
+    - id: workflow-worker-thread
+      name: '@deepseek-ai/dsh-workflow-worker-thread'
+      config:
+        provider: spawn
+
+    - id: tool-workflow
+      name: '@deepseek-ai/dsh-tool-workflow'
+
+    - id: tool-ralph
+      name: '@deepseek-ai/dsh-tool-ralph'
+      config:
+        subagentProvider: spawn
+        maxRounds: 64
+
+# ── remaining model-facing rows ─────────────────────────────────────────────
+
+- id: tool-ask-user
+  name: '@deepseek-ai/dsh-tool-ask-user'
+
+- id: tool-todo
+  name: '@deepseek-ai/dsh-tool-todo'
+  config:
+    allowParallelInProgress: true
+
+- id: tool-web
+  name: '@deepseek-ai/dsh-tool-web'
+  config:
+    fetch: true
+    searchTimeoutMs: 60000
