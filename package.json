@@ -5,7 +5,8 @@
   "type": "module",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
-    "moleculer": "^0.14.35"
+    "moleculer": "^0.14.35",
+    "ws": "^8.23.0"
   },
   "devDependencies": {
     "@excalidraw/excalidraw": "0.18.1",

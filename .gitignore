@@ -10,3 +10,10 @@
 # Node noise — this repo ships plain ESM with no build step.
 node_modules/
 *.log
+
+# WXT build output and generated types.
+.output/
+.wxt/
+
+# A working clone of an upstream repository, kept beside the plugins on purpose.
+/dsh-im/
