@@ -1,0 +1,19 @@
+# dsh-browser-bridge bundle patch: mount the plugin row into a profile.
+#
+# Install:
+#   dsh plugin --profile <name> add "github:westtrade/deepseek-harness-plugins#main&path:/dsh-browser-bridge"
+#
+# The browser side is a separate WXT extension in ../dsh-browser-extension:
+# build it with `npm run build` there and load .output/chrome-mv3 unpacked.
+#
+# Config keys (all optional):
+#   endpoint          websocket path on the DSH web server (default /api/browser-bridge/socket)
+#   key               pairing key; generated and stored in $DSH_HOME/browser-bridge.json when omitted
+#   keyFile           where the key lives (default $DSH_HOME/browser-bridge.json)
+#   requestTimeoutMs  per-call timeout for browser requests (default 60000)
+#   maxSessions       how many browsers may be connected at once (default 4)
+#   shotsDir          where screenshots are written (default $DSH_HOME/browser-shots)
+- insert:
+    - id: browser-bridge
+      name: dsh-browser-bridge
+      config: {}

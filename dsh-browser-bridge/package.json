@@ -1,0 +1,46 @@
+{
+  "name": "dsh-browser-bridge",
+  "version": "0.1.0",
+  "description": "Browser access for a DeepSeek Harness agent: history, bookmarks, tabs, page content, forms, code execution and screenshots, through a WXT extension that dials into the DSH web server",
+  "type": "module",
+  "dependencies": {
+    "ws": "^8.23.0"
+  },
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "scripts",
+    "README.md",
+    "cordis.patch.yml"
+  ],
+  "scripts": {
+    "test": "node scripts/host-test.mjs && node scripts/client-smoke.mjs",
+    "test:host": "node scripts/host-test.mjs",
+    "test:client": "node scripts/client-smoke.mjs"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": []
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "plugin",
+    "browser",
+    "extension",
+    "wxt",
+    "automation",
+    "screenshots"
+  ],
+  "license": "MIT"
+}
