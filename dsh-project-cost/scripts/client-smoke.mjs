@@ -94,7 +94,8 @@ mod.apply(ctx);
 const expected = [
 	['sidebar.panellist', 'project-cost'],
 	['main', 'project-cost'],
-	['conversation.input.dock', 'project-cost-context']
+	['conversation.input.dock', 'project-cost-context'],
+	['settings.plugin.item', 'project-cost']
 ];
 if (registrations.some((entry) => entry.slot === 'sidebar.footer.action')) {
 	throw new Error('the sidebar footer link must stay removed — its total moved into the panel icon row');
@@ -134,6 +135,32 @@ if (!source.includes('"context.cost"') || !source.includes('"context.tokens"')) 
 // number (which could not name a provider).
 for (const needle of ['balanceTitle(state.balanceParts)', 'row.setAttribute("title", split)', 'store.balanceParts = balance.parts']) {
 	if (!source.includes(needle)) throw new Error(`balance split must reach the row tooltip: ${needle}`);
+}
+if (!effects.includes('project-cost: plugin settings card')) {
+	throw new Error(`the plugin settings card must register: got [${effects.join(', ')}]`);
+}
+const settingsCard = registrations.find((entry) => entry.slot === 'settings.plugin.item');
+if (settingsCard.key !== 'project-cost') throw new Error('settings card key must equal the Host settings namespace (project-cost)');
+for (const needle of ['MODEL_NAMES_URL', 'callModelNames("GET")', 'callModelNames("POST", { cron: state.draft })', 'callModelNames("POST", { refresh: true })']) {
+	if (!source.includes(needle)) throw new Error(`settings card must contain: ${needle}`);
+}
+// The sidebar refresh button must also refresh the model price labels; the
+// one-minute timer calls loadReport() bare and must not rewrite the catalog.
+for (const needle of ['refreshModelNames()', 'loadReport({ refreshModels: true })', 'options?.refreshModels === true']) {
+	if (!source.includes(needle)) throw new Error(`manual refresh must refresh model names: ${needle}`);
+}
+const manualRefresh = source.split('refreshModels: true').length - 1;
+if (manualRefresh < 3) throw new Error(`both manual refresh buttons and the key handler must request model refresh: ${manualRefresh}`);
+if (source.includes('setInterval(() => loadReport({ refreshModels: true })')) {
+	throw new Error('the automatic timer must not refresh model price labels');
+}
+const enKeys = Object.keys(dicts.copy.en).sort();
+const zhKeys = Object.keys(dicts.copy.zh).sort();
+if (enKeys.length !== zhKeys.length || enKeys.some((key, index) => key !== zhKeys[index])) {
+	throw new Error(`locale dictionaries must have equal key sets: en=${enKeys.length}, zh=${zhKeys.length}`);
+}
+for (const key of ['settings.title', 'settings.hint', 'settings.cron', 'settings.cronHint', 'settings.nextRun', 'settings.lastSync', 'settings.never', 'settings.refreshNow', 'settings.refreshing', 'settings.saved', 'settings.refreshed', 'settings.unmatched', 'settings.lastError', 'settings.save', 'settings.saving', 'settings.discard', 'settings.unsaved', 'settings.expand', 'settings.collapse']) {
+	if (!(key in dicts.copy.en) || !(key in dicts.copy.zh)) throw new Error(`missing model names copy key: ${key}`);
 }
 
 console.log('client wiring OK');

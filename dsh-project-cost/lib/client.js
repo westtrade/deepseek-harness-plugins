@@ -17,6 +17,10 @@ window.__ModuleLoader__.load({
 		const REPORT_URL = "/api/project-cost";
 		/** Host route answering the remaining routerai.ru credit. */
 		const BALANCE_URL = "/api/project-cost/balance";
+		/** Host route answering the model price label settings and status. */
+		const MODEL_NAMES_URL = "/api/project-cost/model-names";
+		/** Settings namespace shared with the Host registration. */
+		const SETTINGS_NAMESPACE = "project-cost";
 		/** Auto-refresh interval for open surfaces. */
 		const REFRESH_MS = 60000;
 		const en = {
@@ -33,7 +37,26 @@ window.__ModuleLoader__.load({
 			"row.sessions": "{sessions} sessions · {tokens} tokens",
 			"row.unpriced": "not priced by any provider: {models}",
 			"context.cost": "≈ {cost} of context",
-			"context.tokens": "Context: {tokens} tokens"
+			"context.tokens": "Context: {tokens} tokens",
+			"settings.title": "Model price labels",
+			"settings.hint": "Append the current price to PlusVibe and RouterAI model names and refresh them on a schedule.",
+			"settings.cron": "Refresh schedule (cron)",
+			"settings.cronHint": "Five-field cron in the server's local time. Default: 0 4 * * * (daily at 04:00).",
+			"settings.nextRun": "Next refresh: {time}",
+			"settings.lastSync": "Last refresh: {time}",
+			"settings.never": "never",
+			"settings.refreshNow": "Refresh now",
+			"settings.refreshing": "Refreshing…",
+			"settings.saved": "Schedule saved.",
+			"settings.refreshed": "Model names refreshed: {updated} updated.",
+			"settings.unmatched": "No price found for {count} models; their names were left unchanged.",
+			"settings.lastError": "Last refresh failed: {message}",
+			"settings.save": "Save",
+			"settings.saving": "Saving…",
+			"settings.discard": "Discard",
+			"settings.unsaved": "Unsaved",
+			"settings.expand": "Expand",
+			"settings.collapse": "Collapse"
 		};
 		const zh = {
 			"panel.title": "项目花费",
@@ -49,7 +72,26 @@ window.__ModuleLoader__.load({
 			"row.sessions": "{sessions} 个会话 · {tokens} 令牌",
 			"row.unpriced": "无定价：{models}",
 			"context.cost": "上下文约 {cost}",
-			"context.tokens": "上下文：{tokens} 令牌"
+			"context.tokens": "上下文：{tokens} 令牌",
+			"settings.title": "模型价格标签",
+			"settings.hint": "为 PlusVibe 和 RouterAI 模型名称附加当前价格，并按计划刷新。",
+			"settings.cron": "刷新计划（cron）",
+			"settings.cronHint": "服务器本地时间的五段 cron。默认：0 4 * * *（每天 04:00）。",
+			"settings.nextRun": "下次刷新：{time}",
+			"settings.lastSync": "上次刷新：{time}",
+			"settings.never": "从未",
+			"settings.refreshNow": "立即刷新",
+			"settings.refreshing": "刷新中…",
+			"settings.saved": "计划已保存。",
+			"settings.refreshed": "模型名称已刷新：更新 {updated} 个。",
+			"settings.unmatched": "{count} 个模型未找到价格，名称保持不变。",
+			"settings.lastError": "上次刷新失败：{message}",
+			"settings.save": "保存",
+			"settings.saving": "保存中…",
+			"settings.discard": "放弃",
+			"settings.unsaved": "未保存",
+			"settings.expand": "展开",
+			"settings.collapse": "收起"
 		};
 		/** Money the way this meter reports it: `1 234,56 ₽`. */
 		function formatRub(value) {
@@ -135,11 +177,35 @@ window.__ModuleLoader__.load({
 			store.listeners.add(listener);
 			return () => store.listeners.delete(listener);
 		}
-		async function loadReport() {
+		/**
+		* Ask the Host to re-fetch provider prices and rewrite the model price
+		* labels. A failure stays out of the report error state: the spend
+		* figures are still valid when a provider refuses the pricing endpoint.
+		*/
+		async function refreshModelNames() {
+			try {
+				const response = await fetch(MODEL_NAMES_URL, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ refresh: true })
+				});
+				if (!response.ok) return null;
+				return await response.json();
+			} catch {
+				return null;
+			}
+		}
+		/**
+		* Load the report, optionally refreshing the model price labels first.
+		* The automatic poll never asks for that: it runs every minute and must
+		* not rewrite the model catalog that often. Only a manual refresh does.
+		*/
+		async function loadReport(options) {
 			if (store.loading) return;
 			store.loading = true;
 			notify();
 			try {
+				if (options?.refreshModels === true) await refreshModelNames();
 				const [report, balance] = await Promise.all([fetchReport(), fetchBalance()]);
 				store.report = report;
 				if (balance !== null) {
@@ -174,7 +240,9 @@ window.__ModuleLoader__.load({
 		* The button spins whenever a refresh is in flight, whoever started it: the
 		* one-minute timer, this button, the panel's own Refresh, or a decorator
 		* that asked for a report. All of them go through `loadReport`, so
-		* `store.loading` is the single source for that state.
+		* `store.loading` is the single source for that state. The manual refresh
+		* also re-fetches provider prices and rewrites the model price labels;
+		* the one-minute timer does not.
 		*/
 		function PanelEntry({ size, t }) {
 			const state = useReport();
@@ -222,13 +290,13 @@ window.__ModuleLoader__.load({
 					// The row itself selects the panel on click; this control only refreshes.
 					event.preventDefault();
 					event.stopPropagation();
-					loadReport();
+					loadReport({ refreshModels: true });
 				},
 				onKeyDown: (event) => {
 					if (event.key !== "Enter" && event.key !== " ") return;
 					event.preventDefault();
 					event.stopPropagation();
-					loadReport();
+					loadReport({ refreshModels: true });
 				}
 			}, react.createElement("svg", {
 				width: 14,
@@ -347,7 +415,7 @@ window.__ModuleLoader__.load({
 				style: { margin: 0, fontSize: "16px", lineHeight: "24px", color: "var(--dsw-alias-label-primary)" }
 			}, t("panel.title")), react.createElement("button", {
 				type: "button",
-				onClick: loadReport,
+				onClick: () => loadReport({ refreshModels: true }),
 				disabled: state.loading,
 				style: {
 					marginLeft: "auto",
@@ -854,6 +922,254 @@ window.__ModuleLoader__.load({
 				style: { color: "var(--dsw-alias-label-tertiary)", fontSize: "11px", lineHeight: "16px" }
 			}, t("context.cost", { cost: formatRub(cost) })));
 		}
+		/** One Host call for the model price label route. */
+		async function callModelNames(method, body) {
+			const response = await fetch(MODEL_NAMES_URL, {
+				method,
+				cache: "no-store",
+				...(body === undefined ? {} : {
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify(body)
+				})
+			});
+			let payload = null;
+			try {
+				payload = await response.json();
+			} catch {
+				payload = null;
+			}
+			if (!response.ok) {
+				const detail = typeof payload?.error === "string" && payload.error !== "" ? payload.error : `HTTP ${response.status}`;
+				throw new Error(detail);
+			}
+			return payload ?? {};
+		}
+		/** Format an epoch millisecond value for a status line. */
+		function formatMoment(ms, fallback) {
+			if (typeof ms !== "number" || !Number.isFinite(ms)) return fallback;
+			return new Date(ms).toLocaleString();
+		}
+		/**
+		* Plugin Configuration card for the model price labels: schedule in cron
+		* syntax, next/last refresh, and a manual refresh button.
+		*/
+		function ModelNamesCard({ t }) {
+			const h = react.createElement;
+			const [state, setState] = react.useState({
+				open: false,
+				loading: true,
+				status: null,
+				draft: "",
+				saving: false,
+				refreshing: false,
+				error: null,
+				notice: null
+			});
+			react.useEffect(() => {
+				let live = true;
+				callModelNames("GET").then((payload) => {
+					if (!live) return;
+					setState((current) => ({
+						...current,
+						loading: false,
+						status: payload,
+						draft: typeof payload?.cron === "string" ? payload.cron : ""
+					}));
+				}).catch((error) => {
+					if (!live) return;
+					setState((current) => ({ ...current, loading: false, error: String(error?.message ?? error) }));
+				});
+				return () => {
+					live = false;
+				};
+			}, []);
+			const savedCron = typeof state.status?.cron === "string" ? state.status.cron : "";
+			const dirty = state.draft !== savedCron;
+			const save = async () => {
+				setState((current) => ({ ...current, saving: true, error: null, notice: null }));
+				try {
+					const payload = await callModelNames("POST", { cron: state.draft });
+					setState((current) => ({
+						...current,
+						saving: false,
+						status: payload,
+						draft: typeof payload?.cron === "string" ? payload.cron : current.draft,
+						notice: t("settings.saved")
+					}));
+				} catch (error) {
+					setState((current) => ({ ...current, saving: false, error: String(error?.message ?? error) }));
+				}
+			};
+			const discard = () => {
+				setState((current) => ({ ...current, draft: savedCron, error: null, notice: null }));
+			};
+			const refreshNow = async () => {
+				setState((current) => ({ ...current, refreshing: true, error: null, notice: null }));
+				try {
+					const payload = await callModelNames("POST", { refresh: true });
+					setState((current) => ({
+						...current,
+						refreshing: false,
+						status: { ...current.status, ...payload },
+						notice: t("settings.refreshed", { updated: String(payload?.result?.updated ?? 0) })
+					}));
+				} catch (error) {
+					setState((current) => ({ ...current, refreshing: false, error: String(error?.message ?? error) }));
+				}
+			};
+			const status = state.status;
+			const lastResult = status?.lastResult;
+			const unmatched = Array.isArray(lastResult?.providers)
+				? lastResult.providers.reduce((total, provider) => total + (typeof provider?.unmatched === "number" ? provider.unmatched : 0), 0)
+				: 0;
+			const chevron = h("svg", {
+				width: 14,
+				height: 14,
+				viewBox: "0 0 16 16",
+				fill: "none",
+				"aria-hidden": "true",
+				style: {
+					flex: "none",
+					color: "var(--dsw-alias-label-tertiary)",
+					transform: state.open ? "rotate(180deg)" : "none"
+				}
+			}, h("path", {
+				d: "M4 6l4 4 4-4",
+				stroke: "currentColor",
+				strokeWidth: 1.5,
+				strokeLinecap: "round",
+				strokeLinejoin: "round"
+			}));
+			const inputStyle = {
+				appearance: "none",
+				font: "inherit",
+				fontSize: "13px",
+				lineHeight: 1.5,
+				padding: "6px 10px",
+				borderRadius: "8px",
+				border: "0.5px solid var(--dsw-alias-border-l4)",
+				background: "var(--dsw-alias-bg-layer-3)",
+				color: "var(--dsw-alias-label-primary)",
+				minWidth: 0
+			};
+			const ghostButton = {
+				appearance: "none",
+				font: "inherit",
+				cursor: "pointer",
+				border: "1px solid var(--dsw-alias-border-l2)",
+				borderRadius: "8px",
+				padding: "5px 14px",
+				fontSize: "13px",
+				lineHeight: 1.5,
+				background: "none",
+				color: "var(--dsw-alias-label-secondary)"
+			};
+			const primaryButton = {
+				...ghostButton,
+				border: "1px solid transparent",
+				background: "var(--dsw-alias-label-primary)",
+				color: "var(--dsw-alias-bg-layer-3)"
+			};
+			return h("li", {
+				style: {
+					border: "0.5px solid var(--dsw-alias-border-l4)",
+					background: state.open ? "var(--dsw-alias-bg-layer-2)" : "var(--dsw-alias-bg-layer-3)",
+					borderRadius: "16px",
+					listStyle: "none"
+				}
+			},
+				h("button", {
+					type: "button",
+					"aria-expanded": state.open,
+					"aria-label": `${t(state.open ? "settings.collapse" : "settings.expand")}: ${t("settings.title")}`,
+					onClick: () => setState((current) => ({ ...current, open: !current.open })),
+					style: {
+						appearance: "none",
+						width: "100%",
+						font: "inherit",
+						color: "inherit",
+						textAlign: "left",
+						cursor: "pointer",
+						background: "none",
+						border: 0,
+						borderRadius: "12px",
+						display: "flex",
+						alignItems: "center",
+						gap: "12px",
+						padding: "14px 16px"
+					}
+				},
+					h("span", { style: { display: "flex", flexDirection: "column", flex: 1, gap: "4px", minWidth: 0 } },
+						h("span", { style: { color: "var(--dsw-alias-label-primary)", fontSize: "15px", fontWeight: 600, lineHeight: 1.4 } }, t("settings.title")),
+						h("span", { style: { color: "var(--dsw-alias-label-tertiary)", fontSize: "13px", lineHeight: 1.5 } }, t("settings.hint"))),
+					dirty ? h("span", {
+						style: {
+							border: "0.5px solid var(--dsw-alias-border-l4)",
+							borderRadius: "6px",
+							padding: "1px 8px",
+							color: "var(--dsw-alias-label-secondary)",
+							fontSize: "12px",
+							lineHeight: "18px"
+						}
+					}, t("settings.unsaved")) : null,
+					chevron),
+				state.open ? h("div", {
+					style: {
+						borderTop: "0.5px solid var(--dsw-alias-border-l2)",
+						margin: "0 16px",
+						padding: "12px 0 8px",
+						display: "grid",
+						gap: "10px"
+					}
+				},
+					state.error === null ? null : h("p", { role: "alert", style: { color: "var(--dsw-alias-label-error)", fontSize: "12px", margin: 0 } }, state.error),
+					status?.lastError ? h("p", { role: "alert", style: { color: "var(--dsw-alias-label-error)", fontSize: "12px", margin: 0 } }, t("settings.lastError", { message: status.lastError })) : null,
+					h("label", { style: { display: "flex", flexDirection: "column", gap: "4px", minWidth: 0 } },
+						h("span", { style: { color: "var(--dsw-alias-label-secondary)", fontSize: "12px", lineHeight: 1.5 } }, t("settings.cron")),
+						h("input", {
+							type: "text",
+							value: state.draft,
+							disabled: state.loading || state.saving,
+							spellCheck: false,
+							placeholder: "0 4 * * *",
+							onChange: (event) => setState((current) => ({ ...current, draft: event.target.value, error: null, notice: null })),
+							style: inputStyle
+						}),
+						h("span", { style: { color: "var(--dsw-alias-label-tertiary)", fontSize: "11px", lineHeight: 1.5 } }, t("settings.cronHint"))),
+					h("div", { style: { display: "flex", flexWrap: "wrap", gap: "12px", color: "var(--dsw-alias-label-tertiary)", fontSize: "12px", lineHeight: 1.5 } },
+						h("span", null, t("settings.nextRun", { time: formatMoment(status?.nextRunAt, t("settings.never")) })),
+						h("span", null, t("settings.lastSync", { time: formatMoment(status?.lastSyncAt, t("settings.never")) }))),
+					state.notice === null ? null : h("p", { role: "status", style: { color: "var(--dsw-alias-label-tertiary)", fontSize: "12px", margin: 0 } }, state.notice),
+					unmatched === 0 ? null : h("p", { role: "status", style: { color: "var(--dsw-alias-label-tertiary)", fontSize: "12px", margin: 0 } }, t("settings.unmatched", { count: String(unmatched) })),
+					h("div", {
+						style: {
+							borderTop: "0.5px solid var(--dsw-alias-border-l2)",
+							display: "flex",
+							justifyContent: "flex-end",
+							alignItems: "center",
+							gap: "8px",
+							paddingTop: "10px"
+						}
+					},
+						h("button", {
+							type: "button",
+							disabled: state.loading || state.refreshing,
+							onClick: refreshNow,
+							style: { ...ghostButton, opacity: state.loading || state.refreshing ? 0.4 : 1 }
+						}, t(state.refreshing ? "settings.refreshing" : "settings.refreshNow")),
+						h("button", {
+							type: "button",
+							disabled: !dirty || state.saving,
+							onClick: discard,
+							style: { ...ghostButton, opacity: !dirty || state.saving ? 0.4 : 1 }
+						}, t("settings.discard")),
+						h("button", {
+							type: "button",
+							disabled: !dirty || state.saving,
+							onClick: save,
+							style: { ...primaryButton, opacity: !dirty || state.saving ? 0.4 : 1 }
+						}, t(state.saving ? "settings.saving" : "settings.save")))) : null);
+		}
 		/**
 		* Client plugin body: register the panel icon (carrying the total spend) and
 		* the panel body.
@@ -880,6 +1196,11 @@ window.__ModuleLoader__.load({
 				order: 30,
 				locale: NS
 			}, ContextCostDock)), "project-cost: context cost dock");
+			ctx.effect(() => ctx.slots.inject("settings.plugin.item", () => ctx.slots.register({
+				name: "settings.plugin.item",
+				key: SETTINGS_NAMESPACE,
+				locale: NS
+			}, ModelNamesCard)), "project-cost: plugin settings card");
 			ctx.effect(() => startTreeCosts(), "project-cost: tree badges");
 			ctx.effect(() => startChatCosts(), "project-cost: chat badges");
 		}

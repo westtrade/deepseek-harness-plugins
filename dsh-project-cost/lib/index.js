@@ -20,12 +20,14 @@ const REV = new URL(import.meta.url).search;
 const { buildReport, defaultSessionsRoot, defaultPriceCachePath } = await import('./report.js' + REV);
 const { loadPrices } = await import('./prices.js' + REV);
 const { fetchBalance, fetchPlusvibeBalance, resolveApiKey, DEFAULT_API_KEY_ENV, DEFAULT_BALANCE_URL, DEFAULT_PLUSVIBE_BALANCE_URL, PLUSVIBE_API_KEY_ENV } = await import('./balance.js' + REV);
+const { CronSyntaxError, parseCron, nextOccurrence } = await import('./cron.js' + REV);
+const { DEFAULT_CRON, LLM_SETTINGS_NAMESPACE, syncModelNames } = await import('./model-names.js' + REV);
 
 /** Cordis service name for this plugin (also its loader row id). */
 export const name = 'project-cost';
 
 /** Required Host services: the report is served over the browser HTTP server. */
-export const inject = ['webServer'];
+export const inject = ['webServer', 'settings', 'connection'];
 
 /** Exact route answering the report JSON. */
 export const REPORT_PATH = '/api/project-cost';
@@ -35,6 +37,97 @@ export const PRICES_PATH = '/api/project-cost/prices';
 
 /** Exact route answering the remaining routerai.ru credit. */
 export const BALANCE_PATH = '/api/project-cost/balance';
+
+/** Exact route answering the model price label settings and status. */
+export const MODEL_NAMES_PATH = '/api/project-cost/model-names';
+
+/**
+ * Settings namespace for the model price labels.
+ *
+ * Registering it with the harness settings service is what puts the card on
+ * Settings → Plugins → Plugin Configuration: that tab renders exactly the
+ * namespaces the Host serves. The client card registers under the same key.
+ */
+export const SETTINGS_NAMESPACE = 'project-cost';
+
+/** Largest accepted request body. */
+const MAX_BODY_BYTES = 64 * 1024;
+
+/** Raised for a bad request to the model price label route. */
+class ModelNamesInputError extends Error {
+	constructor(message, field) {
+		super(message);
+		this.name = 'ModelNamesInputError';
+		this.field = field;
+	}
+}
+
+/** Send one JSON response. */
+function sendJson(res, status, payload) {
+	res.writeHead(status, {
+		'content-type': 'application/json; charset=utf-8',
+		'cache-control': 'no-store'
+	});
+	res.end(JSON.stringify(payload));
+}
+
+/** Read a bounded UTF-8 JSON object body. */
+async function readJson(req) {
+	const chunks = [];
+	let size = 0;
+	for await (const chunk of req) {
+		size += chunk.byteLength;
+		if (size > MAX_BODY_BYTES) {
+			req.resume();
+			throw new ModelNamesInputError('request body is too large', 'body');
+		}
+		chunks.push(chunk);
+	}
+	const text = Buffer.concat(chunks, size).toString('utf8');
+	if (text.trim() === '') return {};
+	let parsed;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		throw new ModelNamesInputError('request body is not valid JSON', 'body');
+	}
+	if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+		throw new ModelNamesInputError('request body must be a JSON object', 'body');
+	}
+	return parsed;
+}
+
+/**
+ * A schemastery-shaped schema for this plugin's settings namespace.
+ *
+ * The plugin may not import schemastery (a workspace symlink resolves to its
+ * real path, where the harness packages are unreachable), but the settings
+ * service only needs a callable resolver carrying `toJSON`/`type`/`dict`/`meta`
+ * for its introspection. Absent values resolve to the defaults, matching the
+ * service's own semantics.
+ *
+ * @returns the schema object accepted by `settings.register`.
+ */
+function modelNamesSettingsSchema() {
+	const schema = (value) => {
+		const source = value !== null && typeof value === 'object' ? value : {};
+		const cron = typeof source.cron === 'string' && source.cron.trim() !== '' ? source.cron.trim() : DEFAULT_CRON;
+		return { cron };
+	};
+	schema.type = 'object';
+	schema.dict = { cron: { type: 'string' } };
+	schema.meta = {};
+	schema.toJSON = () => ({
+		type: 'object',
+		properties: {
+			cron: {
+				type: 'string',
+				description: 'Cron expression (5 fields, server local time) for refreshing model price labels. Default daily at 04:00.'
+			}
+		}
+	});
+	return schema;
+}
 
 /**
  * Host plugin body: registers `GET /api/project-cost`.
@@ -104,16 +197,18 @@ export function apply(ctx, config = {}) {
 	let pricesInflight = undefined;
 	const pricesTtlMs = Number.isFinite(config.pricesTtlMs) ? config.pricesTtlMs : 600000;
 
-	function prices() {
+	function prices(optionsArg = {}) {
+		const force = optionsArg.force === true;
 		const now = Date.now();
-		if (pricesCached !== undefined && now - pricesAt < pricesTtlMs) return Promise.resolve(pricesCached);
+		if (!force && pricesCached !== undefined && now - pricesAt < pricesTtlMs) return Promise.resolve(pricesCached);
 		if (pricesInflight !== undefined) return pricesInflight;
 		pricesInflight = resolveApiKey(ctx, PLUSVIBE_API_KEY_ENV)
 			.catch(() => undefined)
 			.then((plusvibeApiKey) => loadPrices({
 				url: options.priceUrl,
 				cachePath: options.cachePath,
-				plusvibeApiKey
+				plusvibeApiKey,
+				...(force ? { ttlMs: 0 } : {})
 			})).then((value) => {
 			pricesCached = value;
 			pricesAt = Date.now();
@@ -212,6 +307,207 @@ export function apply(ctx, config = {}) {
 			res.end(JSON.stringify({ error: String(error?.message ?? error) }));
 		}
 	};
+
+	// ---- Model price labels -------------------------------------------------
+	const settings = ctx.settings;
+	const connection = ctx.connection;
+	let settingsScope;
+	let currentCron = DEFAULT_CRON;
+	let nextScheduledAt = null;
+	let lastSyncAt = null;
+	let lastResult = null;
+	let lastError = null;
+	let syncing = null;
+	let timer;
+	let startupRetry;
+	let startupAttempt = 0;
+
+	const trust = (req) => connection !== undefined && connection !== null
+		&& typeof connection.requestRejection === 'function'
+		&& connection.requestRejection(req) === undefined;
+
+	const pickCron = (value) => {
+		const text = typeof value?.cron === 'string' ? value.cron.trim() : '';
+		if (text === '') return DEFAULT_CRON;
+		try {
+			parseCron(text);
+			return text;
+		} catch {
+			return DEFAULT_CRON;
+		}
+	};
+
+	function armModelNameTimer(target) {
+		if (timer !== undefined) clearTimeout(timer);
+		timer = undefined;
+		const delay = Math.max(0, target - Date.now());
+		timer = setTimeout(() => {
+			timer = undefined;
+			if (Date.now() < target) {
+				armModelNameTimer(target);
+				return;
+			}
+			void runModelNamesSync('schedule').finally(() => {
+				if (timer === undefined) scheduleModelNames();
+			});
+		}, Math.min(delay, 0x7fffffff));
+		timer.unref?.();
+	}
+
+	function scheduleModelNames() {
+		if (timer !== undefined) {
+			clearTimeout(timer);
+			timer = undefined;
+		}
+		nextScheduledAt = null;
+		let next;
+		try {
+			next = nextOccurrence(parseCron(currentCron), Date.now());
+		} catch {
+			return;
+		}
+		if (next === undefined) return;
+		nextScheduledAt = next;
+		armModelNameTimer(next);
+	}
+
+	function runModelNamesSync(trigger, syncOptions = {}) {
+		if (syncing !== null) return syncing;
+		syncing = (async () => {
+			try {
+				const table = await prices({ force: syncOptions.force === true });
+				const result = await syncModelNames(settings, table);
+				lastSyncAt = Date.now();
+				lastResult = { ...result, trigger, source: table?.source ?? null };
+				lastError = result.error ?? null;
+				return lastResult;
+			} catch (error) {
+				lastSyncAt = Date.now();
+				lastError = String(error?.message ?? error);
+				lastResult = { updated: 0, providers: [], trigger };
+				return lastResult;
+			}
+		})().finally(() => {
+			syncing = null;
+		});
+		return syncing;
+	}
+
+	function modelNamesStatus() {
+		return {
+			cron: currentCron,
+			nextRunAt: nextScheduledAt,
+			lastSyncAt,
+			lastError,
+			lastResult
+		};
+	}
+
+	function registerModelNamesSettings() {
+		if (settings === undefined || settings === null || typeof settings.register !== 'function') return;
+		try {
+			settingsScope = settings.register(SETTINGS_NAMESPACE, modelNamesSettingsSchema(), {
+				base: { cron: DEFAULT_CRON },
+				applies: 'live',
+				validate: (value) => {
+					const text = typeof value?.cron === 'string' ? value.cron.trim() : '';
+					if (text !== '') parseCron(text);
+				}
+			});
+		} catch (error) {
+			settingsScope = undefined;
+			ctx.logger?.warn?.(`project-cost: settings namespace unavailable: ${String(error?.message ?? error)}`);
+			return;
+		}
+		currentCron = pickCron(settingsScope.get?.());
+		try {
+			settingsScope.watch?.((next) => {
+				const cron = pickCron(next);
+				if (cron === currentCron) return;
+				currentCron = cron;
+				scheduleModelNames();
+			});
+		} catch (error) {
+			ctx.logger?.warn?.(`project-cost: settings watcher failed: ${String(error?.message ?? error)}`);
+		}
+	}
+
+	const modelNamesHandler = async (req, res) => {
+		try {
+			if (req.method === 'GET') {
+				sendJson(res, 200, modelNamesStatus());
+				return;
+			}
+			if (req.method !== 'POST') {
+				res.writeHead(405, { allow: 'GET, POST' });
+				res.end();
+				return;
+			}
+			if (!trust(req)) {
+				throw new ModelNamesInputError('model price labels can only be changed by a person in the Web panel', 'trust');
+			}
+			const body = await readJson(req);
+			if (body.refresh === true) {
+				const result = await runModelNamesSync('manual', { force: true });
+				sendJson(res, 200, { ...modelNamesStatus(), result });
+				return;
+			}
+			if (typeof body.cron !== 'string') throw new ModelNamesInputError('cron must be a string', 'cron');
+			const cron = body.cron.trim();
+			try {
+				parseCron(cron);
+			} catch (error) {
+				throw new ModelNamesInputError(String(error?.message ?? error), 'cron');
+			}
+			if (settingsScope !== undefined && typeof settingsScope.replace === 'function') {
+				await settingsScope.replace({ cron });
+			}
+			currentCron = cron;
+			scheduleModelNames();
+			sendJson(res, 200, modelNamesStatus());
+		} catch (error) {
+			if (error instanceof ModelNamesInputError || error instanceof CronSyntaxError) {
+				sendJson(res, 400, { error: String(error.message), field: error.field });
+				return;
+			}
+			ctx.logger?.error?.(error);
+			sendJson(res, 500, { error: String(error?.message ?? error) });
+		}
+	};
+
+	function startModelNamesSync() {
+		startupRetry = undefined;
+		if (settings === undefined || settings === null || typeof settings.get !== 'function'
+			|| settings.get(LLM_SETTINGS_NAMESPACE) === undefined) {
+			startupAttempt += 1;
+			if (startupAttempt < 20) {
+				startupRetry = setTimeout(startModelNamesSync, 500);
+				startupRetry.unref?.();
+				return;
+			}
+		}
+		void runModelNamesSync('startup');
+	}
+
+	registerModelNamesSettings();
+	scheduleModelNames();
+	startModelNamesSync();
+	ctx.effect(() => () => {
+		if (timer !== undefined) {
+			clearTimeout(timer);
+			timer = undefined;
+		}
+		if (startupRetry !== undefined) {
+			clearTimeout(startupRetry);
+			startupRetry = undefined;
+		}
+	}, 'project-cost: model name refresh timer');
+	ctx.effect(() => ctx.webServer.register({
+		auth: 'anonymous',
+		kind: 'exact',
+		path: MODEL_NAMES_PATH,
+		handler: modelNamesHandler
+	}), 'project-cost: model names route');
 
 	ctx.effect(() => ctx.webServer.register({
 		auth: 'anonymous',
