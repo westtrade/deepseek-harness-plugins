@@ -97,6 +97,54 @@ function newKey() {
 	return randomBytes(24).toString('base64url');
 }
 
+/** The origins a browser extension sends on its own WebSocket handshake. */
+const EXTENSION_ORIGIN = /^(?:chrome|moz|safari-web)-extension:\/\/[A-Za-z0-9_.-]+$/;
+
+/** Read one header from either a Fetch `Headers` or Node's header record. */
+function headerValue(headers, name) {
+	if (headers === undefined || headers === null) return undefined;
+	if (typeof headers.get === 'function') return headers.get(name) ?? undefined;
+	const found = headers[name] ?? headers[name.toLowerCase()];
+	return Array.isArray(found) ? found[0] : found;
+}
+
+/**
+ * Whether an HTTP upgrade is the browser extension dialling the bridge.
+ *
+ * The extension's service worker opens a WebSocket to the DSH web server, and
+ * Chrome (Firefox, Safari) attaches `Origin: chrome-extension://<id>` to that
+ * handshake. The DSH client-connection fence rejects every Origin that is not
+ * the listener's own authority with 403 — correct for web pages, but it also
+ * blocks the extension. This admits that one case: only the configured
+ * endpoint, only an upgrade, only an extension origin, only a loopback (or the
+ * bound) authority, and only with the current pairing key. The socket handler
+ * verifies the key again before the extension is trusted.
+ *
+ * @param request - the authorization request DSH describes.
+ * @param endpoint - the bridge endpoint pathname.
+ * @param key - the current pairing key.
+ * @param bindHost - the address the web server is bound to, if known.
+ * @param protocol - `http:` or `https:`, as the web server speaks it.
+ * @returns true when the bridge's upgrade route may be admitted.
+ */
+export function isExtensionHandshake(request, endpoint, key, bindHost, protocol = 'http:') {
+	if (request?.transport !== 'upgrade') return false;
+	if (request.url?.pathname !== endpoint) return false;
+	const origin = headerValue(request.headers, 'origin');
+	if (typeof origin !== 'string' || !EXTENSION_ORIGIN.test(origin)) return false;
+	const host = headerValue(request.headers, 'host');
+	if (typeof host !== 'string' || host === '') return false;
+	let hostname;
+	try {
+		hostname = new URL(`${protocol === 'https:' ? 'https:' : 'http:'}//${host}`).hostname;
+	} catch {
+		return false;
+	}
+	const loopback = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname === '::1';
+	if (!loopback && hostname !== bindHost) return false;
+	return request.url.searchParams.get('key') === key;
+}
+
 /**
  * Read the stored pairing key, creating one on first run.
  *
@@ -185,6 +233,18 @@ export async function apply(ctx, config = {}) {
 	});
 
 	ctx.effect(() => {
+		// Prepended, so it decides before the client-connection fence (which
+		// refuses any foreign Origin) for the extension's own handshake only.
+		const offAuthorize = typeof ctx.on === 'function'
+			? ctx.on('webserver/authorize', (request, policy) => {
+				if (policy !== 'anonymous') return undefined;
+				const webServer = ctx.webServer;
+				if (isExtensionHandshake(request, endpoint, key, webServer?.host, webServer?.protocol ?? 'http:')) {
+					return { kind: 'allow' };
+				}
+				return undefined;
+			}, { prepend: true })
+			: () => {};
 		const offUpgrade = ctx.webServer.registerUpgrade({
 			auth: 'anonymous',
 			kind: 'exact',
@@ -194,6 +254,7 @@ export async function apply(ctx, config = {}) {
 			}
 		});
 		return () => {
+			offAuthorize?.();
 			offUpgrade?.();
 			bridge.close();
 		};

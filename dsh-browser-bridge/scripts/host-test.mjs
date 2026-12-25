@@ -81,9 +81,24 @@ function fakeContext() {
 	const upgradeRoutes = new Map();
 	const tools = new Map();
 	const disposers = [];
+	const hooks = new Map();
 	const ctx = {
 		logger: { info() {}, warn() {}, debug() {}, error() {} },
+		on(name, listener, options) {
+			const hook = { callback: listener };
+			const list = hooks.get(name) ?? [];
+			if (options?.prepend) list.unshift(hook);
+			else list.push(hook);
+			hooks.set(name, list);
+			return () => {
+				const index = list.indexOf(hook);
+				if (index >= 0) list.splice(index, 1);
+				return index >= 0;
+			};
+		},
 		webServer: {
+			host: '127.0.0.1',
+			protocol: 'http:',
 			register(route) {
 				httpRoutes.set(`${route.kind}:${route.path}`, route);
 				return () => httpRoutes.delete(`${route.kind}:${route.path}`);
@@ -115,11 +130,26 @@ function fakeContext() {
 			return undefined;
 		}
 	};
-	return { ctx, httpRoutes, upgradeRoutes, tools, disposers };
+	return { ctx, httpRoutes, upgradeRoutes, tools, disposers, hooks };
+}
+
+/**
+ * The DSH authorization dispatch (`webServer.authorize`): the first hook that
+ * returns a decision wins, then the route policy decides — or, as with no hook,
+ * the DSH client-connection fence refuses a foreign Origin with 403.
+ */
+function authorize(hooks) {
+	return (request, policy) => {
+		for (const hook of hooks.get('webserver/authorize') ?? []) {
+			const decision = hook.callback(request, policy);
+			if (decision !== undefined && decision !== null && decision !== false) return decision;
+		}
+		return policy === 'anonymous' ? { kind: 'allow' } : { kind: 'deny', status: 503 };
+	};
 }
 
 /** Serve the plugin's routes over a real socket. */
-async function serve(httpRoutes, upgradeRoutes) {
+async function serve(httpRoutes, upgradeRoutes, decide) {
 	const server = createServer((req, res) => {
 		const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
 		const route = httpRoutes.get(`exact:${pathname}`);
@@ -135,6 +165,17 @@ async function serve(httpRoutes, upgradeRoutes) {
 		const route = upgradeRoutes.get(pathname);
 		if (route === undefined) {
 			socket.destroy();
+			return;
+		}
+		const admission = decide({
+			headers: req.headers,
+			method: req.method,
+			url: new URL(req.url ?? '/', 'http://x'),
+			transport: 'upgrade'
+		}, route.auth ?? 'required');
+		if (admission.kind === 'deny') {
+			const reason = { 401: 'Unauthorized', 403: 'Forbidden', 503: 'Service Unavailable' }[admission.status];
+			socket.end(`HTTP/1.1 ${admission.status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
 			return;
 		}
 		route.handler(req, socket, head);
@@ -219,10 +260,23 @@ function mockExtension(url, answers) {
 const dir = await mkdtemp(path.join(tmpdir(), 'dsh-bridge-'));
 const keyFile = path.join(dir, 'browser-bridge.json');
 const shotsDir = path.join(dir, 'shots');
-const { ctx, httpRoutes, upgradeRoutes, tools, disposers } = fakeContext();
+const { ctx, httpRoutes, upgradeRoutes, tools, disposers, hooks } = fakeContext();
+
+/*
+ * Stand-in for the DSH client-connection fence, registered before the plugin
+ * the way DSH mounts it: any request whose Origin is not the listener's own
+ * authority is refused with 403. The bridge hook must be prepended to let the
+ * extension's chrome-extension:// handshake through, and only that one.
+ */
+ctx.on('webserver/authorize', (request) => {
+	const origin = request.headers.origin;
+	const host = request.headers.host ?? '';
+	if (origin !== undefined && origin !== `http://${host}`) return { kind: 'deny', status: 403 };
+	return { kind: 'allow' };
+});
 
 await apply(ctx, { keyFile, shotsDir });
-const { server, port } = await serve(httpRoutes, upgradeRoutes);
+const { server, port } = await serve(httpRoutes, upgradeRoutes, authorize(hooks));
 
 const statusRoute = httpRoutes.get(`exact:${STATUS_PATH}`);
 const keyRoute = httpRoutes.get(`exact:${KEY_PATH}`);
@@ -263,6 +317,38 @@ ok('the key file was written', (await stat(keyFile)).isFile());
 
 const keyOnDisk = JSON.parse(await readFile(keyFile, 'utf8')).key;
 ok('the key file holds the same key', keyOnDisk === status.json?.key);
+
+/* ------------------------------------------- extension-origin handshake */
+
+const extensionOrigin = 'chrome-extension://bddpijiejnjlokgbldiajnefkjcdbdih';
+
+/** Try one WebSocket handshake carrying `headers`; resolves to its HTTP status or 101. */
+function handshake(headers, key = status.json?.key ?? '') {
+	return new Promise((resolve) => {
+		const socket = new WebSocket(`ws://127.0.0.1:${port}${DEFAULT_ENDPOINT}?key=${encodeURIComponent(key)}`, { headers });
+		socket.on('open', () => {
+			socket.close();
+			resolve(101);
+		});
+		socket.on('unexpected-response', (request, response) => resolve(response.statusCode));
+		socket.on('error', () => resolve(0));
+	});
+}
+
+ok('the extension Origin with the key is admitted', (await handshake({ origin: extensionOrigin })) === 101);
+ok('a web-page Origin with the key is still refused', (await handshake({ origin: 'https://example.test' })) === 403);
+ok('the extension Origin with a wrong key is refused', (await handshake({ origin: extensionOrigin }, 'wrong-key')) === 403);
+ok('a foreign Host is refused even with the extension Origin', await new Promise((resolve) => {
+	const socket = new WebSocket(`ws://127.0.0.1:${port}${DEFAULT_ENDPOINT}?key=${encodeURIComponent(status.json?.key ?? '')}`, {
+		headers: { origin: extensionOrigin, host: 'evil.example' }
+	});
+	socket.on('open', () => {
+		socket.close();
+		resolve(false);
+	});
+	socket.on('unexpected-response', (request, response) => resolve(response.statusCode === 403));
+	socket.on('error', () => resolve(false));
+}));
 
 /* --------------------------------------------------------------- the tools */
 
@@ -436,7 +522,7 @@ ok('the pinned folder did not move', (await http('GET', STATUS_PATH)).json?.shot
 process.env.DSH_HOME = path.join(dir, 'home');
 const second = fakeContext();
 await apply(second.ctx, { keyFile: path.join(dir, 'second-key.json') });
-const secondServer = await serve(second.httpRoutes, second.upgradeRoutes);
+const secondServer = await serve(second.httpRoutes, second.upgradeRoutes, authorize(second.hooks));
 const secondStatus = await httpOn(secondServer.port, 'GET', STATUS_PATH);
 const defaultShots = secondStatus.json?.shotsDir;
 ok('an unpinned instance starts on the default folder', secondStatus.json?.shotsDirPinned === false && defaultShots === secondStatus.json?.shotsDirDefault, String(defaultShots));
