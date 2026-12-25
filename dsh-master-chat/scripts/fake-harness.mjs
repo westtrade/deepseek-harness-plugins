@@ -65,6 +65,7 @@ export async function createFakeHost(options = {}) {
 		workspaces: [],
 		archived: [],
 		followups: [],
+		steers: [],
 		injected: [],
 		prompts: [],
 		cancels: [],
@@ -92,7 +93,10 @@ export async function createFakeHost(options = {}) {
 				state.followups.push({ sessionId, message });
 				agent.status = 'running';
 			},
-			steer() {},
+			steer(message) {
+				state.steers.push({ sessionId, message });
+				agent.status = 'running';
+			},
 			inject(message) {
 				state.injected.push({ sessionId, message });
 			},
@@ -151,7 +155,9 @@ export async function createFakeHost(options = {}) {
 				}
 				return { accepted: true };
 			}
-			agent.followup({ id: 'p', role: 'user', content: request.content, source: { kind: 'user' } });
+			const message = { id: 'p', role: 'user', content: request.content, source: { kind: 'user' } };
+			if (request.mode === 'steer') agent.steer(message);
+			else agent.followup(message);
 			return { accepted: true };
 		},
 		async cancel(request) {

@@ -48,6 +48,12 @@ export const DEFAULT_QUESTION_TIMEOUT_MS = 300_000;
 export const MAX_QUESTION_TIMEOUT_MS = 600_000;
 
 /**
+ * How a message is delivered into a chat: `queue` waits for the chat's next
+ * turn, `steer` puts it into the current turn at its next step.
+ */
+export const SEND_MODES = ['queue', 'steer'];
+
+/**
  * How long a title read may take before it is abandoned.
  *
  * Titles come from the session log, and reading the log of a chat that is busy
@@ -700,9 +706,17 @@ export function isMissingChat(error) {
  * the live agent when there is one and resumes a stored session otherwise, so
  * a child created in an earlier run of the harness still receives messages.
  *
+ * `mode` picks the delivery path: `queue` (default) holds the message for the
+ * chat's next turn; `steer` injects it at the next step of the turn the chat is
+ * running now, so a working chat sees it at once instead of after its turn.
+ *
  * @returns the updated link record.
  */
-export async function sendToChild(runtime, store, { sessionId, text, signal }) {
+export async function sendToChild(runtime, store, { sessionId, text, signal, mode }) {
+	const delivery = mode === undefined ? 'queue' : mode;
+	if (delivery !== 'queue' && delivery !== 'steer') {
+		throw new Error(`unknown delivery mode "${String(mode)}"; use "queue" or "steer"`);
+	}
 	if (isArchived(runtime, sessionId)) {
 		throw new Error(`chat "${sessionId}" is archived; open it first or create a new one`);
 	}
@@ -722,7 +736,7 @@ export async function sendToChild(runtime, store, { sessionId, text, signal }) {
 			{
 				requestId: randomUUID(),
 				sessionId,
-				mode: 'queue',
+				mode: delivery,
 				content: [{ type: 'text', text: body }]
 			},
 			signal ?? new AbortController().signal

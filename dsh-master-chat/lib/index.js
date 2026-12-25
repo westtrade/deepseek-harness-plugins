@@ -318,10 +318,15 @@ export async function apply(ctx, config = {}) {
 		{
 			name: 'chat_send',
 			description:
-				'Send another message to a chat you created. Use it to give a follow-up instruction, answer a question the chat asked, or hand it more work — it keeps its whole transcript. When that chat is blocked waiting for your answer, the message becomes the answer and the chat continues at once instead of starting a new turn. With `wait: true` the call returns that chat\'s answer; without it the message is queued and the call returns at once.',
+				'Send another message to a chat you created. Use it to give a follow-up instruction, answer a question the chat asked, or hand it more work — it keeps its whole transcript. When that chat is blocked waiting for your answer, the message becomes the answer and the chat continues at once instead of starting a new turn. `mode: "queue"` (the default) holds the message for the chat\'s next turn; `mode: "steer"` puts it into the turn the chat is running now at its next step, so a working chat sees it right away. With `wait: true` the call returns that chat\'s answer; without it the call returns at once.',
 			parameters: {
 				chat: { type: 'string', required: true, description: 'Chat id (or exact title) from chat_list.' },
 				message: { type: 'string', required: true, description: 'The message to deliver, written as a complete instruction.' },
+				mode: {
+					type: 'string',
+					enum: ['queue', 'steer'],
+					description: 'How the message reaches the chat. "queue" (default) waits for the chat\'s next turn — use it for the next task. "steer" injects it into the turn the chat is running now at its next step — use it to correct or redirect a working chat without waiting for its turn to end.'
+				},
 				wait: { type: 'boolean', description: 'Wait for the chat to answer this message. Defaults to false.' },
 				timeoutMs: { type: 'number', description: `How long to wait, in milliseconds, when wait is set. Defaults to ${waitTimeoutMs}.` }
 			},
@@ -337,12 +342,14 @@ export async function apply(ctx, config = {}) {
 						timedOut: { type: 'boolean', description: 'Set when the wait deadline passed first.' }
 					}
 				},
-				render(_args, value) {
+				render(args, value) {
 					const tail = value.reply !== undefined
 						? `\n\nIt answered:\n${value.reply}`
 						: value.timedOut === true
 							? '\n\nIt is still working; call chat_wait or chat_read to follow it.'
-							: '\n\nThe message is queued.';
+							: args?.mode === 'steer'
+								? '\n\nThe message was steered into its current turn.'
+								: '\n\nThe message is queued.';
 					return [{ type: 'text', text: `Message delivered to ${describeChat(value.chat)}.${tail}` }];
 				}
 			},
@@ -351,8 +358,12 @@ export async function apply(ctx, config = {}) {
 				if (typeof parentId !== 'string') throw new Error('chat_send needs to run inside a chat');
 				const text = typeof args?.message === 'string' ? args.message.trim() : '';
 				if (text === '') throw new Error('pass the message to deliver');
+				const mode = args?.mode === undefined ? 'queue' : args.mode;
+				if (mode !== 'queue' && mode !== 'steer') {
+					throw new Error('mode must be "queue" or "steer"');
+				}
 				const link = await resolveChild(runtime, store, parentId, args?.chat);
-				await chat.sendToChild(runtime, store, { sessionId: link.id, text, signal: exec?.signal });
+				await chat.sendToChild(runtime, store, { sessionId: link.id, text, mode, signal: exec?.signal });
 				let reply;
 				let timedOut;
 				if (args?.wait === true) {

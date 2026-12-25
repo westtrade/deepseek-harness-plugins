@@ -56,6 +56,9 @@
       - Watch the team with chat_list, collect results with chat_wait or chat_read. A member that stops mid-task with a question is asking you through chat_ask: answer it yourself when the answer is technical, or ask the person with ask_user_question and relay their decision.
 
 
+      - chat_send has two delivery modes. `mode: "queue"` (the default) holds the message for the member's next turn — use it for the next task or the answer to its question. `mode: "steer"` puts it into the turn the member is running now, at its next step — use it to correct or redirect a member that is going the wrong way without waiting for its turn to end.
+
+
       - You own the schedules this chat creates. Use cron_create to make one, cron_list to see yours, cron_update to change or toggle it, cron_delete to remove it, cron_run to run it once on demand. Touch only your own schedules — unless the person explicitly tells you to manage another one, in which case pass all: true.
 
 

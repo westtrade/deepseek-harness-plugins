@@ -173,6 +173,37 @@ test('chat_send reaches a chat by id and by title', async () => {
 	}
 });
 
+test('chat_send can steer a message directly instead of queuing it', async () => {
+	const { host, call, tool, cleanup } = await install();
+	try {
+		const definition = tool('chat_send');
+		assertEqual(definition.parameters.properties.mode.enum, ['queue', 'steer'], 'the mode enum is in the schema');
+		const created = await call('chat_create', { task: 'first', title: 'Worker' });
+		host.finish(created.chat.id);
+
+		const result = await call('chat_send', { chat: 'Worker', message: 'turn left now', mode: 'steer' });
+		assertEqual(host.state.prompts.at(-1).mode, 'steer', 'the harness got a steer prompt');
+		assertEqual(host.state.steers.length, 1, 'the agent was steered directly');
+		assertEqual(host.state.steers[0].message.content, [{ type: 'text', text: 'turn left now' }], 'the message text');
+		const text = definition.output.render({ mode: 'steer' }, result)[0].text;
+		assert(text.includes('steered into its current turn'), 'the render says it was steered');
+
+		host.finish(created.chat.id);
+		const queued = await call('chat_send', { chat: 'Worker', message: 'next task' });
+		assertEqual(host.state.prompts.at(-1).mode, 'queue', 'the default is still queue');
+		const queuedText = definition.output.render({}, queued)[0].text;
+		assert(queuedText.includes('queued'), 'the render says it was queued');
+
+		await assertRejects(
+			() => call('chat_send', { chat: 'Worker', message: 'x', mode: 'later' }),
+			/mode must be "queue" or "steer"/,
+			'an unknown mode is refused'
+		);
+	} finally {
+		await cleanup();
+	}
+});
+
 test('a chat may only reach the chats below it', async () => {
 	const { host, call, cleanup } = await install();
 	try {

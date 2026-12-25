@@ -274,6 +274,46 @@ test('sendToChild queues one message through the composer path', async () => {
 	}
 });
 
+test('sendToChild steers a message straight into the current turn when asked', async () => {
+	const { host, store, runtime, cleanup } = await setup();
+	try {
+		master(host);
+		const link = await chat.createChild(runtime, store, { parentId: 'session-master', task: 'first' });
+		host.finish(link.id);
+		const followups = host.state.followups.length;
+		await chat.sendToChild(runtime, store, { sessionId: link.id, text: 'change course', mode: 'steer' });
+		const prompt = host.state.prompts.at(-1);
+		assertEqual(prompt.sessionId, link.id, 'target chat');
+		assertEqual(prompt.mode, 'steer', 'steered, not queued');
+		assertEqual(host.state.steers.length, 1, 'the agent was steered directly');
+		assertEqual(
+			host.state.steers[0].message.content,
+			[{ type: 'text', text: 'change course' }],
+			'the steered text'
+		);
+		assertEqual(host.state.followups.length, followups, 'nothing was queued as a new turn');
+		assertEqual(store.get(link.id).status, 'running', 'the chat is running');
+	} finally {
+		await cleanup();
+	}
+});
+
+test('sendToChild rejects an unknown delivery mode', async () => {
+	const { host, store, runtime, cleanup } = await setup();
+	try {
+		master(host);
+		const link = await chat.createChild(runtime, store, { parentId: 'session-master', task: 'first' });
+		host.finish(link.id);
+		await assertRejects(
+			() => chat.sendToChild(runtime, store, { sessionId: link.id, text: 'x', mode: 'later' }),
+			/unknown delivery mode "later"/,
+			'invalid mode'
+		);
+	} finally {
+		await cleanup();
+	}
+});
+
 test('sendToChild reports a chat that no longer exists', async () => {
 	const { host, store, runtime, cleanup } = await setup();
 	try {
