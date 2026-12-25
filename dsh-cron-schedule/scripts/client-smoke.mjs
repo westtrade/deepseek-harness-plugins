@@ -30,7 +30,7 @@ function ok(label, condition, extra = '') {
 /** Stand-in for the harness's shared widgets, matching their export names. */
 const primitivesStub = {
 	Tag: (props) => ({ type: 'Tag', props, children: props.children }),
-	IconChevronDownOutline14: (props) => ({ type: 'IconChevronDownOutline14', props }),
+	IconChevronDownOutlineRegular: (props) => ({ type: 'IconChevronDownOutlineRegular', props }),
 	Switch: (props) => ({ type: 'Switch', props }),
 	Button: (props) => ({ type: 'Button', props, children: props.children })
 };
@@ -310,7 +310,7 @@ ok('settings row toggles entries', source.includes('onChange: () => toggle(keyOf
 // Two clicks can land before a re-render, so the draft update must be functional.
 ok('toggling derives from the latest draft', source.includes('setDraft((current) => {') && source.includes('const base = current ?? savedKeys;'));
 ok('the draft and the checkboxes share one representation', source.includes('setDraft(allowed.map((entry) => `${entry.provider}\\u0000${entry.model}`))'));
-ok('settings row matches the Subagent card shape', source.includes('primitives.Tag') && source.includes('primitives.IconChevronDownOutline14'));
+ok('settings row matches the Subagent card shape', source.includes('primitives.Tag') && source.includes('primitives.IconChevronDownOutlineRegular'));
 ok('settings row is a collapsible card', source.includes('"aria-expanded": state.open'));
 ok('settings row groups models by provider', source.includes('const groups = new Map()'));
 ok('settings row stages edits until Save', source.includes('const discard = () => {') && source.includes('settings.discard'));

@@ -1695,7 +1695,7 @@ window.__ModuleLoader__.load({
 						el("span", { style: { color: "var(--dsw-alias-label-tertiary)", fontSize: "13px", lineHeight: 1.5 } },
 							t("settings.allowedModelsHint"))),
 					dirty ? el(primitives.Tag, { tone: "neutral" }, t("settings.unsaved")) : null,
-					el(primitives.IconChevronDownOutline14, {
+					el(primitives.IconChevronDownOutlineRegular, {
 						style: { color: "var(--dsw-alias-label-tertiary)", flex: "none", transform: state.open ? "rotate(180deg)" : "none" }
 					})),
 				state.open ? el("div", {

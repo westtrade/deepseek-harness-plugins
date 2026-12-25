@@ -37,7 +37,7 @@ const reactStub = {
  */
 const primitivesStub = {
 	Menu: 'Menu',
-	IconChevronDownOutline14: 'IconChevronDownOutline14',
+	IconChevronDownOutlineRegular: 'IconChevronDownOutlineRegular',
 	Tooltip: 'Tooltip',
 	RiskConfirmation: 'RiskConfirmation'
 };
@@ -113,7 +113,7 @@ ok('bundle exports inject', Array.isArray(exportsObject.inject));
 ok('the bundle only needs slots and locale', JSON.stringify(exportsObject.inject) === JSON.stringify(['slots', 'locale']), JSON.stringify(exportsObject.inject));
 ok('the bundle reuses the shell UI primitives', source.includes('@deepseek-ai/dsh-client-ui-primitives'), 'the composer control must be the shipped widget, not a lookalike');
 ok('the composer control is built from the shipped Menu', source.includes('el(primitives.Menu') || source.includes('primitives.Menu,'));
-ok('the composer control uses the shipped chevron', source.includes('primitives.IconChevronDownOutline14'));
+ok('the composer control uses the shipped chevron', source.includes('primitives.IconChevronDownOutlineRegular'));
 ok('the composer control is no longer a native select', !source.includes('el("select"'));
 ok('the composer trigger has a scoped stylesheet', source.includes('dsh-goal-vector/composer.css') && source.includes('dshgv_trigger'));
 ok('the trigger style matches the shipped permission control', source.includes('border-radius:24px') && source.includes('height:28px'));

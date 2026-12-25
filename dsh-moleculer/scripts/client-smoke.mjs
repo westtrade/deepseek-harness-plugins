@@ -13,7 +13,7 @@ const reactStub = {
 const source = await readFile(new URL('../lib/client.js', import.meta.url), 'utf8');
 let captured;
 globalThis.window = { __ModuleLoader__: { load: (definition) => { captured = definition; } } };
-const primitivesStub = { IconChevronDownOutline14: 'IconChevronDownOutline14' };
+const primitivesStub = { IconChevronDownOutlineRegular: 'IconChevronDownOutlineRegular' };
 const requireShim = (specifier) => {
 	if (specifier === 'react') return reactStub;
 	if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitivesStub;
@@ -73,7 +73,7 @@ ok('the card writes through the settings scope', source.includes('host.set('));
 ok('the card offers every supported transporter', ['TCP', 'NATS', 'Redis', 'MQTT', 'AMQP'].every((name) => source.includes(`"${name}"`)));
 ok('the card validates the port', source.includes('port must be 1-65535'));
 ok('the card polls the mesh state', source.includes('setInterval'));
-ok('the card reuses the shell chevron', source.includes('primitives.IconChevronDownOutline14'));
+ok('the card reuses the shell chevron', source.includes('primitives.IconChevronDownOutlineRegular'));
 ok('the card collapses and expands', source.includes('aria-expanded') && source.includes('open ? body : null'));
 ok('the card starts collapsed, like every shipped card', source.includes('react.useState(false)'));
 ok('the card copies the shipped card styles', source.includes('dshmca_card') && source.includes('border-radius:16px') && source.includes('padding:14px 16px'));

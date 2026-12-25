@@ -467,7 +467,7 @@ window.__ModuleLoader__.load({
 						el("span", {
 							className: TRIGGER_CLASS.icon,
 							"aria-hidden": true,
-							children: el(primitives.IconChecklistOutline14, {})
+							children: el(primitives.IconChecklistOutlineRegular, {})
 						}),
 						el("span", { className: TRIGGER_CLASS.triggerLabel, children: label })
 					]

@@ -41,7 +41,7 @@ const primitivesStub = {
 	Modal: 'Modal',
 	Button: 'Button',
 	Switch: 'Switch',
-	IconChecklistOutline14: 'IconChecklistOutline14',
+	IconChecklistOutlineRegular: 'IconChecklistOutlineRegular',
 	Tooltip: 'Tooltip'
 };
 
@@ -132,7 +132,7 @@ ok('no lookalike dialog is hand-rolled', source.includes('el(primitives.Modal') 
 ok('the dialog uses the shipped switch', source.includes('el(primitives.Switch'));
 ok('the dialog uses the shipped button', source.includes('el(primitives.Button'));
 ok('the MCP servers are real checkboxes', source.includes('type: "checkbox"'));
-ok('the trigger carries a checklist glyph', source.includes('primitives.IconChecklistOutline14'));
+ok('the trigger carries a checklist glyph', source.includes('primitives.IconChecklistOutlineRegular'));
 
 // --- the stylesheet --------------------------------------------------------
 ok('the trigger has a scoped stylesheet', source.includes('dsh-session-gate/composer.css') && source.includes('dshsg_trigger'));

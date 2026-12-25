@@ -669,7 +669,7 @@ window.__ModuleLoader__.load({
 						el("span", {
 							className: `${GOAL_VECTOR_CLASS.chevron}${open ? ` ${GOAL_VECTOR_CLASS.chevronOpen}` : ""}`,
 							"aria-hidden": true,
-							children: el(primitives.IconChevronDownOutline14, {})
+							children: el(primitives.IconChevronDownOutlineRegular, {})
 						})
 					]
 				})

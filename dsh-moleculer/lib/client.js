@@ -270,7 +270,7 @@ window.__ModuleLoader__.load({
 					el("span", { className: "dshmca_headText" },
 						el("span", { className: "dshmca_name" }, title),
 						el("span", { className: "dshmca_description" }, t("panel.description"))),
-					el(primitives.IconChevronDownOutline14, { className: `dshmca_chevron${open ? " dshmca_chevronOpen" : ""}` })),
+					el(primitives.IconChevronDownOutlineRegular, { className: `dshmca_chevron${open ? " dshmca_chevronOpen" : ""}` })),
 				open ? body : null);
 		}
 		/**
