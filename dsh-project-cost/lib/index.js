@@ -21,13 +21,13 @@ const { buildReport, defaultSessionsRoot, defaultPriceCachePath } = await import
 const { loadPrices } = await import('./prices.js' + REV);
 const { fetchBalance, fetchPlusvibeBalance, resolveApiKey, DEFAULT_API_KEY_ENV, DEFAULT_BALANCE_URL, DEFAULT_PLUSVIBE_BALANCE_URL, PLUSVIBE_API_KEY_ENV } = await import('./balance.js' + REV);
 const { CronSyntaxError, parseCron, nextOccurrence } = await import('./cron.js' + REV);
-const { DEFAULT_CRON, LLM_SETTINGS_NAMESPACE, syncModelNames } = await import('./model-names.js' + REV);
+	const { DEFAULT_CRON, catalogDescriptor, syncModelNames } = await import('./model-names.js' + REV);
 
 /** Cordis service name for this plugin (also its loader row id). */
 export const name = 'project-cost';
 
 /** Required Host services: the report is served over the browser HTTP server. */
-export const inject = ['webServer', 'settings', 'connection'];
+export const inject = ['webServer', 'settings'];
 
 /** Exact route answering the report JSON. */
 export const REPORT_PATH = '/api/project-cost';
@@ -98,36 +98,108 @@ async function readJson(req) {
 }
 
 /**
- * A schemastery-shaped schema for this plugin's settings namespace.
+ * One leaf of the hand-rolled config schema below.
  *
  * The plugin may not import schemastery (a workspace symlink resolves to its
- * real path, where the harness packages are unreachable), but the settings
- * service only needs a callable resolver carrying `toJSON`/`type`/`dict`/`meta`
- * for its introspection. Absent values resolve to the defaults, matching the
- * service's own semantics.
+ * real path, where the harness packages are unreachable), so each leaf carries
+ * only what the Host reads from a schema node: its `type`, its `meta` (where
+ * `volatile` marks the one field the live settings form may write) and a
+ * schemastery-compatible `toJSON`.
  *
- * @returns the schema object accepted by `settings.register`.
+ * @param type - schemastery type name.
+ * @param meta - node metadata (`default`, `volatile`, `description`).
+ * @returns a schema node.
  */
-function modelNamesSettingsSchema() {
+function configField(type, meta = {}) {
+	const node = (value) => value;
+	node.type = type;
+	node.meta = meta;
+	// A fresh copy every call: the Host's form projection builds a schemastery
+	// schema from this and then strips `volatile` from the built nodes, which
+	// would otherwise mutate the metadata this plugin keeps its flags in.
+	node.toJSON = () => ({ type, meta: { ...node.meta } });
+	return node;
+}
+
+/** Every option `apply` reads, in the order the settings form lists them. */
+const CONFIG_FIELDS = {
+	cron: configField('string', {
+		volatile: true,
+		trim: true,
+		default: DEFAULT_CRON,
+		description: 'Cron expression (5 fields, local time) that refreshes the model price labels.'
+	}),
+	cacheTtlMs: configField('number', { default: 30000 }),
+	sessionsRoot: configField('string', {}),
+	priceCachePath: configField('string', {}),
+	priceUrl: configField('string', {}),
+	pricesTtlMs: configField('number', { default: 600000 }),
+	balanceTtlMs: configField('number', { default: 60000 }),
+	balanceUrl: configField('string', {}),
+	plusvibeBalanceUrl: configField('string', {}),
+	apiKeyEnv: configField('string', {}),
+	plusvibeApiKeyEnv: configField('string', {}),
+	balanceTimeoutMs: configField('number', {})
+};
+
+/**
+ * The plugin config schema.
+ *
+ * The Host validates a plugin config through `Config["~standard"]` and offers
+ * the live settings form exactly the paths this schema marks `volatile` — here
+ * `cron` alone, so the form can retime the refresh without exposing the paths
+ * to the report and price caches.
+ *
+ * @returns the schema object a Cordis plugin exports as `Config`.
+ */
+function modelNamesConfigSchema() {
 	const schema = (value) => {
-		const source = value !== null && typeof value === 'object' ? value : {};
-		const cron = typeof source.cron === 'string' && source.cron.trim() !== '' ? source.cron.trim() : DEFAULT_CRON;
-		return { cron };
+		const source = value !== null && typeof value === 'object' && !Array.isArray(value) ? value : {};
+		const resolved = {};
+		for (const [key, field] of Object.entries(CONFIG_FIELDS)) {
+			const given = source[key];
+			const typed = field.type === 'number'
+				? (Number.isFinite(given) ? given : undefined)
+				: (typeof given === 'string' ? (field.meta.trim === true ? given.trim() : given) : undefined);
+			if (typed === undefined || typed === '') {
+				if (field.meta.default !== undefined) resolved[key] = field.meta.default;
+				continue;
+			}
+			resolved[key] = typed;
+		}
+		return resolved;
+	};
+	// Field indices are positional and stable, so the serialised schema — which
+	// the Host hashes into a revision — only changes when this list does.
+	const dict = {};
+	let uid = 0;
+	for (const key of Object.keys(CONFIG_FIELDS)) {
+		dict[key] = uid;
+		uid += 1;
+	}
+	// Rebuilt per call: a schemastery schema built from it is mutated in place by
+	// the Host, so nothing here may be shared with the returned graph.
+	const serialise = () => {
+		const refs = {};
+		for (const [key, field] of Object.entries(CONFIG_FIELDS)) {
+			refs[dict[key]] = field.toJSON();
+		}
+		return { uid, refs: { ...refs, [uid]: { type: 'object', meta: {}, dict: { ...dict } } } };
 	};
 	schema.type = 'object';
-	schema.dict = { cron: { type: 'string' } };
 	schema.meta = {};
-	schema.toJSON = () => ({
-		type: 'object',
-		properties: {
-			cron: {
-				type: 'string',
-				description: 'Cron expression (5 fields, server local time) for refreshing model price labels. Default daily at 04:00.'
-			}
-		}
-	});
+	schema.dict = CONFIG_FIELDS;
+	schema.toJSON = serialise;
+	schema['~standard'] = {
+		version: 1,
+		vendor: 'dsh-project-cost',
+		validate: (value) => ({ value: schema(value) })
+	};
 	return schema;
 }
+
+/** Plugin config schema: the Host validates, persists and forms through it. */
+export const Config = modelNamesConfigSchema();
 
 /**
  * Host plugin body: registers `GET /api/project-cost`.
@@ -310,8 +382,6 @@ export function apply(ctx, config = {}) {
 
 	// ---- Model price labels -------------------------------------------------
 	const settings = ctx.settings;
-	const connection = ctx.connection;
-	let settingsScope;
 	let currentCron = DEFAULT_CRON;
 	let nextScheduledAt = null;
 	let lastSyncAt = null;
@@ -322,9 +392,10 @@ export function apply(ctx, config = {}) {
 	let startupRetry;
 	let startupAttempt = 0;
 
-	const trust = (req) => connection !== undefined && connection !== null
-		&& typeof connection.requestRejection === 'function'
-		&& connection.requestRejection(req) === undefined;
+	// The webserver admits a request and passes its Peer to the handler; after
+	// the connection layer dropped requestRejection, the admitted Peer is what
+	// names the caller. Only the local owner is a person at the panel.
+	const trust = (peer) => peer?.principal?.kind === 'owner';
 
 	const pickCron = (value) => {
 		const text = typeof value?.cron === 'string' ? value.cron.trim() : '';
@@ -337,6 +408,41 @@ export function apply(ctx, config = {}) {
 		}
 	};
 
+	// The profile patch is the store now: the Host projects each configurable
+	// entry into a `settings.describe()` descriptor and persists a live write
+	// back into `cordis.patch.yml`, so the schedule survives a restart without a
+	// file of its own.
+	const ownDescriptor = () => {
+		if (settings === undefined || settings === null || typeof settings.describe !== 'function') return undefined;
+		let rows;
+		try {
+			rows = settings.describe();
+		} catch {
+			return undefined;
+		}
+		for (const row of rows ?? []) {
+			if (row === null || typeof row !== 'object') continue;
+			if (row.ns === SETTINGS_NAMESPACE || row.ns === `include:${SETTINGS_NAMESPACE}`) return row;
+			if (typeof row.ns === 'string' && row.ns.endsWith(`:${SETTINGS_NAMESPACE}`)) return row;
+		}
+		return undefined;
+	};
+
+	const adoptCron = (cron) => {
+		if (cron === currentCron) return;
+		currentCron = cron;
+		scheduleModelNames();
+	};
+
+	currentCron = pickCron({ cron: config.cron });
+
+	/** Re-read the schedule from the profile after the Host rewrote it. */
+	function refreshCronFromProfile() {
+		const descriptor = ownDescriptor();
+		if (descriptor === undefined) return;
+		adoptCron(pickCron(descriptor.value));
+	}
+
 	function armModelNameTimer(target) {
 		if (timer !== undefined) clearTimeout(timer);
 		timer = undefined;
@@ -347,7 +453,7 @@ export function apply(ctx, config = {}) {
 				armModelNameTimer(target);
 				return;
 			}
-			void runModelNamesSync('schedule').finally(() => {
+			void runModelNamesSync('schedule', { force: true }).finally(() => {
 				if (timer === undefined) scheduleModelNames();
 			});
 		}, Math.min(delay, 0x7fffffff));
@@ -396,6 +502,9 @@ export function apply(ctx, config = {}) {
 	function modelNamesStatus() {
 		return {
 			cron: currentCron,
+			// Whether the Host offers this entry a live config form; the settings
+			// card can only save a schedule when it does.
+			configurable: ownDescriptor() !== undefined,
 			nextRunAt: nextScheduledAt,
 			lastSyncAt,
 			lastError,
@@ -403,36 +512,46 @@ export function apply(ctx, config = {}) {
 		};
 	}
 
-	function registerModelNamesSettings() {
-		if (settings === undefined || settings === null || typeof settings.register !== 'function') return;
+	/**
+	 * Follow the schedule a person saved, here or straight into the profile.
+	 *
+	 * The Host announces every persisted document change, so the timer re-arms
+	 * from the profile instead of from a private copy of the value.
+	 */
+	function watchOwnConfig() {
+		refreshCronFromProfile();
 		try {
-			settingsScope = settings.register(SETTINGS_NAMESPACE, modelNamesSettingsSchema(), {
-				base: { cron: DEFAULT_CRON },
-				applies: 'live',
-				validate: (value) => {
-					const text = typeof value?.cron === 'string' ? value.cron.trim() : '';
-					if (text !== '') parseCron(text);
-				}
+			ctx.on?.('settings/document-updated', (ns) => {
+				if (typeof ns !== 'string') return;
+				if (ns !== SETTINGS_NAMESPACE && ns !== `include:${SETTINGS_NAMESPACE}` && !ns.endsWith(`:${SETTINGS_NAMESPACE}`)) return;
+				refreshCronFromProfile();
 			});
 		} catch (error) {
-			settingsScope = undefined;
-			ctx.logger?.warn?.(`project-cost: settings namespace unavailable: ${String(error?.message ?? error)}`);
-			return;
-		}
-		currentCron = pickCron(settingsScope.get?.());
-		try {
-			settingsScope.watch?.((next) => {
-				const cron = pickCron(next);
-				if (cron === currentCron) return;
-				currentCron = cron;
-				scheduleModelNames();
-			});
-		} catch (error) {
-			ctx.logger?.warn?.(`project-cost: settings watcher failed: ${String(error?.message ?? error)}`);
+			ctx.logger?.warn?.(`project-cost: schedule watcher failed: ${String(error?.message ?? error)}`);
 		}
 	}
 
-	const modelNamesHandler = async (req, res) => {
+	/**
+	 * Persist a new schedule into the profile patch.
+	 *
+	 * @param cron - a validated cron expression.
+	 */
+	async function writeCron(cron) {
+		const descriptor = ownDescriptor();
+		if (descriptor === undefined) {
+			throw new ModelNamesInputError('this plugin has no configurable profile entry yet', 'cron');
+		}
+		try {
+			await settings.update(descriptor.ns, { cron }, descriptor.revision);
+		} catch (error) {
+			if (error?.code === 'SETTINGS_CONFLICT') {
+				throw new ModelNamesInputError('the profile config changed while it was being saved, please try again', 'cron');
+			}
+			throw error;
+		}
+	}
+
+	const modelNamesHandler = async (req, res, peer) => {
 		try {
 			if (req.method === 'GET') {
 				sendJson(res, 200, modelNamesStatus());
@@ -443,7 +562,7 @@ export function apply(ctx, config = {}) {
 				res.end();
 				return;
 			}
-			if (!trust(req)) {
+			if (!trust(peer)) {
 				throw new ModelNamesInputError('model price labels can only be changed by a person in the Web panel', 'trust');
 			}
 			const body = await readJson(req);
@@ -459,11 +578,8 @@ export function apply(ctx, config = {}) {
 			} catch (error) {
 				throw new ModelNamesInputError(String(error?.message ?? error), 'cron');
 			}
-			if (settingsScope !== undefined && typeof settingsScope.replace === 'function') {
-				await settingsScope.replace({ cron });
-			}
-			currentCron = cron;
-			scheduleModelNames();
+			await writeCron(cron);
+			adoptCron(cron);
 			sendJson(res, 200, modelNamesStatus());
 		} catch (error) {
 			if (error instanceof ModelNamesInputError || error instanceof CronSyntaxError) {
@@ -477,19 +593,18 @@ export function apply(ctx, config = {}) {
 
 	function startModelNamesSync() {
 		startupRetry = undefined;
-		if (settings === undefined || settings === null || typeof settings.get !== 'function'
-			|| settings.get(LLM_SETTINGS_NAMESPACE) === undefined) {
+		if (catalogDescriptor(settings) === undefined) {
 			startupAttempt += 1;
-			if (startupAttempt < 20) {
+			if (startupAttempt < 40) {
 				startupRetry = setTimeout(startModelNamesSync, 500);
 				startupRetry.unref?.();
 				return;
 			}
 		}
-		void runModelNamesSync('startup');
+		void runModelNamesSync('startup', { force: true });
 	}
 
-	registerModelNamesSettings();
+	watchOwnConfig();
 	scheduleModelNames();
 	startModelNamesSync();
 	ctx.effect(() => () => {
@@ -503,7 +618,7 @@ export function apply(ctx, config = {}) {
 		}
 	}, 'project-cost: model name refresh timer');
 	ctx.effect(() => ctx.webServer.register({
-		auth: 'anonymous',
+		auth: 'required',
 		kind: 'exact',
 		path: MODEL_NAMES_PATH,
 		handler: modelNamesHandler

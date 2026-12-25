@@ -21,7 +21,7 @@ export const MANAGED_PROVIDERS = [ROUTER_PROVIDER, PLUSVIBE_PROVIDER];
 export const LLM_SETTINGS_NAMESPACE = 'llm-pi-ai';
 
 /** Default refresh schedule: once a day at 04:00 server-local time. */
-export const DEFAULT_CRON = '0 4 * * *';
+export const DEFAULT_CRON = '0 * * * *';
 
 const RUB_PRICE = /[\d\s.,]+\s*₽\s*\/\s*[\d\s.,]+\s*₽/gu;
 const IN_OUT_PRICE = /\d[\d.,]*(?:\s*₽)?\s*\/\s*\d[\d.,]*(?:\s*₽)?/gu;
@@ -138,10 +138,37 @@ export function renameModels(models, provider, prices) {
 }
 
 /**
+ * Find the profile entry that owns the model catalog.
+ *
+ * The harness projects live config into `settings.describe()` descriptors, one
+ * per configurable profile entry, keyed by entry id. The catalog lives in the
+ * entry whose resolved value carries a `providers` object — normally the
+ * `llm-pi-ai` entry, but a loader may mount it under a composed id
+ * (`include:llm-pi-ai`), so match on the shape and prefer the canonical id.
+ *
+ * @param settings - the harness settings service.
+ * @returns the descriptor, or `undefined` when the catalog is not configurable.
+ */
+export function catalogDescriptor(settings) {
+	const rows = typeof settings.describe === 'function' ? settings.describe() : [];
+	let fallback;
+	for (const row of rows) {
+		if (row === null || typeof row !== 'object') continue;
+		const providers = row.value?.providers;
+		if (providers === null || typeof providers !== 'object' || Array.isArray(providers)) continue;
+		if (row.ns === LLM_SETTINGS_NAMESPACE) return row;
+		if (fallback === undefined) fallback = row;
+	}
+	return fallback;
+}
+
+/**
  * Refresh model names for every managed provider through `settings.update`.
  *
  * Writes only when at least one label changed, so a scheduled run on a stable
- * catalog is a read-only settings access. Returns a summary the settings card
+ * catalog is a read-only settings access. The write carries the revision read
+ * with the descriptor: a person editing providers meanwhile makes the harness
+ * refuse the write instead of dropping their change. Returns a summary the settings card
  * shows: total changed labels, per-provider results, and an error string when
  * the catalog or settings service is unavailable.
  *
@@ -150,11 +177,12 @@ export function renameModels(models, provider, prices) {
  * @returns `{ updated, providers, error? }`.
  */
 export async function syncModelNames(settings, prices) {
-	if (settings === undefined || settings === null || typeof settings.get !== 'function' || typeof settings.update !== 'function') {
+	if (settings === undefined || settings === null
+		|| typeof settings.describe !== 'function' || typeof settings.update !== 'function') {
 		return { updated: 0, providers: [], error: 'settings service unavailable' };
 	}
-	const section = settings.get(LLM_SETTINGS_NAMESPACE);
-	const providers = section?.providers;
+	const descriptor = catalogDescriptor(settings);
+	const providers = descriptor?.value?.providers;
 	if (providers === null || typeof providers !== 'object') {
 		return { updated: 0, providers: [], error: 'llm-pi-ai settings unavailable' };
 	}
@@ -172,7 +200,14 @@ export async function syncModelNames(settings, prices) {
 		}
 	}
 	if (Object.keys(patch).length > 0) {
-		await settings.update(LLM_SETTINGS_NAMESPACE, { providers: patch });
+		try {
+			await settings.update(descriptor.ns, { providers: patch }, descriptor.revision);
+		} catch (error) {
+			if (error?.code === 'SETTINGS_CONFLICT') {
+				return { updated: 0, providers: summary, error: 'the model catalog changed while it was being relabelled' };
+			}
+			throw error;
+		}
 	}
 	return { updated, providers: summary };
 }

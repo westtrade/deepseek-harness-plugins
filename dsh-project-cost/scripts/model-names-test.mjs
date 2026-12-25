@@ -104,11 +104,13 @@ function fakeSettings(section) {
 	return {
 		calls,
 		section,
-		get(namespace) {
-			return namespace === LLM_SETTINGS_NAMESPACE ? this.section : undefined;
+		revision: 7,
+		describe() {
+			if (this.section === undefined) return [];
+			return [{ ns: LLM_SETTINGS_NAMESPACE, value: this.section, revision: this.revision }];
 		},
-		async update(namespace, patch) {
-			calls.push({ namespace, patch });
+		async update(ns, patch, expectedRevision) {
+			calls.push({ ns, patch, expectedRevision });
 			// Mimic the real service well enough to prove preservation: plain
 			// objects merge recursively, arrays replace wholesale.
 			const merge = (under, over) => {
@@ -120,6 +122,7 @@ function fakeSettings(section) {
 				return merged;
 			};
 			this.section = merge(this.section, patch);
+			this.revision += 1;
 		}
 	};
 }
@@ -138,7 +141,8 @@ equal(first.error, undefined, 'a successful run has no error');
 equal(first.providers.length, MANAGED_PROVIDERS.length, 'every managed provider is summarised');
 equal(first.providers.find((entry) => entry.provider === 'plusvibeapi').changed, 1, 'the plusvibe change is counted');
 equal(settings.calls.length, 1, 'one settings write covers both providers');
-equal(settings.calls[0].namespace, LLM_SETTINGS_NAMESPACE, 'the write targets the model catalog namespace');
+equal(settings.calls[0].ns, LLM_SETTINGS_NAMESPACE, 'the write targets the model catalog entry');
+equal(settings.calls[0].expectedRevision, 7, 'the write carries the revision the labels were read at');
 ok(!('unrelated-provider' in settings.calls[0].patch.providers), 'unrelated providers are never written');
 equal(settings.section.providers['router-ai'].label, 'RouterAI', 'provider fields other than models survive');
 equal(settings.section.providers['router-ai'].apiKeyEnv, 'ROUTERAI_API_KEY', 'the api key reference survives');
@@ -165,9 +169,31 @@ equal(partial.section.providers['router-ai'].models[1].name, 'qwen/qwen3.8-flash
 equal((await syncModelNames(undefined, table)).error, 'settings service unavailable', 'a missing settings service is reported');
 equal((await syncModelNames(fakeSettings(undefined), table)).error, 'llm-pi-ai settings unavailable', 'a missing catalog section is reported');
 
+// --- Config schema ----------------------------------------------------------
+// The Host validates the plugin config through `Config["~standard"]` and offers
+// the live settings form exactly the paths `Config` marks volatile.
+
+const { Config } = await import('../lib/index.js');
+const validate = (value) => Config['~standard'].validate(value).value;
+
+equal(validate({}).cron, DEFAULT_CRON, 'an empty config resolves to the default schedule');
+equal(validate({ cron: ' 5 4 * * * ', cacheTtlMs: 1200 }).cron, '5 4 * * *', 'a given schedule is trimmed');
+equal(validate({ cron: '5 4 * * *', cacheTtlMs: 1200 }).cacheTtlMs, 1200, 'other options survive validation');
+equal(validate({ cron: 5 }).cron, DEFAULT_CRON, 'a non-string schedule falls back to the default');
+equal(validate({ cacheTtlMs: 'fast' }).cacheTtlMs, 30000, 'a non-numeric option falls back to its default');
+equal(validate(undefined).pricesTtlMs, 600000, 'the price memo default is declared');
+equal(Config.dict.cron.meta.volatile, true, 'the schedule is the volatile field the form may write');
+equal(Config.dict.priceUrl.meta.volatile, undefined, 'the price url is not writable from the form');
+
+const serialised = Config.toJSON().refs;
+const root = serialised[Config.toJSON().uid];
+const volatileRefs = Object.entries(serialised).filter(([, node]) => node.meta?.volatile === true);
+equal(volatileRefs.length, 1, 'exactly one field is serialised as volatile');
+equal(serialised[root.dict.cron].meta.volatile, true, 'the volatile field serialises as the schedule');
+
 // --- defaults ---------------------------------------------------------------
 
-equal(DEFAULT_CRON, '0 4 * * *', 'the refresh defaults to 04:00 daily');
+equal(DEFAULT_CRON, '0 * * * *', 'the refresh defaults to hourly at :00');
 ok(MANAGED_PROVIDERS.includes('router-ai') && MANAGED_PROVIDERS.includes('plusvibeapi'), 'both priced providers are managed');
 
 console.log(`model-names-test: ${passed} assertions passed`);
