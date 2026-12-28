@@ -44,9 +44,11 @@ export const MODEL_NAMES_PATH = '/api/project-cost/model-names';
 /**
  * Settings namespace for the model price labels.
  *
- * Registering it with the harness settings service is what puts the card on
- * Settings → Plugins → Plugin Configuration: that tab renders exactly the
- * namespaces the Host serves. The client card registers under the same key.
+ * Registering it with the harness settings service is what lets the browser
+ * card read and save through the shared settings form: the client registers a
+ * `settings.section` page (Project costs) that opens the namespace this Host
+ * serves. DSH 0.3.0-rc.3 removed the Settings → Plugins tab that used to
+ * render the card.
  */
 export const SETTINGS_NAMESPACE = 'project-cost';
 

@@ -326,7 +326,10 @@ export function normalizeJob(input, base, now, allowed, available) {
 		...(base?.lastSessionId === undefined ? {} : { lastSessionId: base.lastSessionId }),
 		...(base?.lastError === undefined ? {} : { lastError: base.lastError }),
 		...(base?.lastNote === undefined ? {} : { lastNote: base.lastNote }),
-		missed: base?.missed ?? [],
+		// A switched-off schedule cannot miss a run: disabling a job drops the
+		// accrued list instead of keeping it, so a disabled row cannot go on
+		// announcing "32 runs were missed" months after it was turned off.
+		missed: enabled === true ? base?.missed ?? [] : [],
 		runs: base?.runs ?? []
 	};
 }
@@ -438,7 +441,7 @@ function reviveJob(raw) {
 		...(typeof raw.lastNote === 'string' ? { lastNote: raw.lastNote } : {}),
 		...(typeof raw.briefSessionId === 'string' ? { briefSessionId: raw.briefSessionId } : {}),
 		...(typeof raw.briefHash === 'string' ? { briefHash: raw.briefHash } : {}),
-		missed: Array.isArray(raw.missed) ? raw.missed.filter((value) => Number.isFinite(value)) : [],
+		missed: raw.enabled !== false && Array.isArray(raw.missed) ? raw.missed.filter((value) => Number.isFinite(value)) : [],
 		runs: Array.isArray(raw.runs) ? raw.runs.filter((entry) => entry !== null && typeof entry === 'object') : []
 	};
 }
@@ -577,9 +580,10 @@ export function withNextRun(job, from = Date.now()) {
  * @returns the updated job.
  */
 export function reconcileMissed(job, now = Date.now()) {
-	// A disabled job keeps whatever it had; only the schedule engine decides when
-	// an enabled job runs next.
-	if (job.enabled !== true) return { ...job };
+	// A disabled job has no runs to miss, and must not accuse the host of any:
+	// whatever an earlier enabled period left behind is dropped here, so the
+	// banner never appears for a schedule that is switched off.
+	if (job.enabled !== true) return { ...job, missed: [] };
 	let schedule;
 	try {
 		schedule = parseCron(job.expression);

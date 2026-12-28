@@ -74,7 +74,7 @@ const ctx = {
 	slots: {
 		inject(slot, factory) {
 			const registration = factory();
-			registrations.push({ slot, ...registration.options });
+			registrations.push({ slot, ...registration.options, component: registration.component });
 			return () => {};
 		},
 		register(options, component) {
@@ -95,7 +95,7 @@ const expected = [
 	['sidebar.panellist', 'project-cost'],
 	['main', 'project-cost'],
 	['conversation.input.dock', 'project-cost-context'],
-	['settings.plugin.item', 'project-cost']
+	['settings.section', 'project-cost']
 ];
 if (registrations.some((entry) => entry.slot === 'sidebar.footer.action')) {
 	throw new Error('the sidebar footer link must stay removed — its total moved into the panel icon row');
@@ -136,11 +136,13 @@ if (!source.includes('"context.cost"') || !source.includes('"context.tokens"')) 
 for (const needle of ['balanceTitle(state.balanceParts)', 'row.setAttribute("title", split)', 'store.balanceParts = balance.parts']) {
 	if (!source.includes(needle)) throw new Error(`balance split must reach the row tooltip: ${needle}`);
 }
-if (!effects.includes('project-cost: plugin settings card')) {
-	throw new Error(`the plugin settings card must register: got [${effects.join(', ')}]`);
+if (!effects.includes('project-cost: settings section')) {
+	throw new Error(`the plugin settings section must register: got [${effects.join(', ')}]`);
 }
-const settingsCard = registrations.find((entry) => entry.slot === 'settings.plugin.item');
-if (settingsCard.key !== 'project-cost') throw new Error('settings card key must equal the Host settings namespace (project-cost)');
+const settingsCard = registrations.find((entry) => entry.slot === 'settings.section');
+if (settingsCard.id !== 'project-cost') throw new Error('settings section id must equal the Host settings namespace (project-cost)');
+if (typeof settingsCard.label !== 'function') throw new Error('settings section label must follow the locale (a thunk)');
+if (typeof settingsCard.component !== 'function') throw new Error('settings section must have a component');
 for (const needle of ['MODEL_NAMES_URL', 'callModelNames("GET")', 'callModelNames("POST", { cron: state.draft })', 'callModelNames("POST", { refresh: true })']) {
 	if (!source.includes(needle)) throw new Error(`settings card must contain: ${needle}`);
 }

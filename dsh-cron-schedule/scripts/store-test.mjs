@@ -136,6 +136,31 @@ try {
 	const disabledStale = reconcileMissed({ ...stale, enabled: false }, NOW);
 	ok('reconcile skips a disabled job', disabledStale.missed.length === 0);
 
+	// A switched-off job must not keep an accrued list either. "Джино" sat
+	// disabled with "32 runs were missed" from an earlier enabled period: a
+	// schedule that never runs has nothing to miss, and that banner is noise.
+	const disabledWithHistory = reconcileMissed({ ...stale, enabled: false, missed: [NOW - 7200e3, NOW - 3600e3] }, NOW);
+	ok('reconcile clears missed on a disabled job', disabledWithHistory.missed.length === 0, JSON.stringify(disabledWithHistory.missed));
+
+	// Disabling a job through an edit drops the list at that moment, so the
+	// counter disappears without waiting for a restart.
+	const disabledEdit = normalizeJob({ enabled: false }, { ...base, missed: [NOW - 3600e3] }, NOW);
+	ok('disabling a job drops its missed list', disabledEdit.missed.length === 0, JSON.stringify(disabledEdit.missed));
+	const enabledEdit = normalizeJob({}, { ...base, missed: [NOW - 3600e3] }, NOW);
+	ok('an enabled job keeps its missed list', enabledEdit.missed.length === 1, JSON.stringify(enabledEdit.missed));
+	// Re-enabling starts from a clean slate: the disabled period is not replayed.
+	const reenabled = normalizeJob({ enabled: true }, disabledEdit, NOW);
+	ok('re-enabling does not resurrect the old list', reenabled.missed.length === 0, JSON.stringify(reenabled.missed));
+
+	// The same rule applies to a record read back from disk.
+	const reviveDir = await mkdtemp(path.join(tmpdir(), 'cron-revive-'));
+	const reviveFile = path.join(reviveDir, 'cron.json');
+	await writeFile(reviveFile, JSON.stringify({ version: 1, settings: { allowedModels: [] }, jobs: [{ ...disabledEdit, enabled: false, missed: [NOW - 3600e3] }] }), 'utf8');
+	const revived = await openJobStore({ file: reviveFile, now: () => NOW });
+	const revivedJob = revived.list()[0];
+	ok('a disabled job read from disk drops its missed list', revivedJob.missed.length === 0, JSON.stringify(revivedJob.missed));
+	await revived.flush();
+
 	// --- run history bound ---
 	let runs = [];
 	for (let index = 0; index < MAX_RUN_HISTORY + 5; index += 1) runs = appendRun(runs, { at: index, status: 'started' });
@@ -219,6 +244,36 @@ try {
 	ok('runNow appended to history', afterNow.runs.length === 2, String(afterNow.runs.length));
 	ok('runNow does not disturb the schedule', afterNow.nextRunAt === schedStore.get(dueJob.id).nextRunAt);
 	ok('runNow on an unknown id is false', await scheduler.runNow('nope') === false);
+
+	// Pressing Run is the person answering the missed-runs banner, so the
+	// notice has to go away. The banner outlived every successful press
+	// because only the run's own outcome was stored.
+	await schedStore.update(dueJob.id, (job) => ({ ...job, missed: [clock - 7200e3, clock - 3600e3] }));
+	ok('missed runs are on the record before the press', schedStore.get(dueJob.id).missed.length === 2);
+	await scheduler.runNow(dueJob.id);
+	ok('runNow clears the missed list', schedStore.get(dueJob.id).missed.length === 0, JSON.stringify(schedStore.get(dueJob.id).missed));
+	ok('runNow still records the success', schedStore.get(dueJob.id).lastStatus === 'succeeded', String(schedStore.get(dueJob.id).lastStatus));
+	ok('runNow keeps the run history', schedStore.get(dueJob.id).runs.length > 0);
+
+	// A gate skip is still an answer to the banner: the person pressed Run, so
+	// the notice clears even when the column was empty and no model started.
+	const gated = createScheduler({
+		store: schedStore,
+		now: () => clock,
+		logger: { info: () => {}, warn: () => {} },
+		setTimer: () => ({ unref() {} }),
+		clearTimer: () => {},
+		precheck: () => ({ run: false, status: 'skip', message: 'Incoming has no open tasks' }),
+		run: async () => {
+			throw new Error('the model must not start');
+		}
+	});
+	await schedStore.update(dueJob.id, (job) => ({ ...job, missed: [clock - 3600e3], lastNote: undefined }));
+	await gated.runNow(dueJob.id);
+	const afterSkip = schedStore.get(dueJob.id);
+	ok('a skipped manual run clears the missed list too', afterSkip.missed.length === 0, JSON.stringify(afterSkip.missed));
+	ok('a skipped manual run is recorded as skipped', afterSkip.lastStatus === 'skipped', String(afterSkip.lastStatus));
+	ok('a skipped manual run explains itself', String(afterSkip.lastNote).includes('Incoming'), String(afterSkip.lastNote));
 
 	// A long delay is clamped to what setTimeout can represent. The soonest job
 	// wins the single timer, so the far-future job needs a store of its own.

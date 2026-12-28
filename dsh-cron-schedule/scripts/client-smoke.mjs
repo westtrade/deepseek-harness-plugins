@@ -146,13 +146,16 @@ ok('main panel declares the copy namespace', main?.options.locale === 'cronSched
 ok('sidebar label is a thunk (follows locale)', typeof sidebar?.options.label === 'function');
 ok('sidebar has a component', typeof sidebar?.component === 'function');
 ok('main has a component', typeof main?.component === 'function');
-// Sidebar row + main panel + the General-settings row.
+// Sidebar row + main panel + the Settings page.
 ok('exactly three registrations', host.registrations.length === 3, String(host.registrations.length));
-const settingsRow = host.registrations.find((entry) => entry.options.name === 'settings.plugin.item');
-ok('plugin settings card registered', settingsRow !== undefined);
-// The Plugins tab dispatches this slot by settings namespace, so the key must be
-// the namespace the Host registers, not an arbitrary id.
-ok('card is keyed by the settings namespace', settingsRow?.options.key === 'cron-schedule', settingsRow?.options.key);
+const settingsRow = host.registrations.find((entry) => entry.options.name === 'settings.section');
+ok('plugin settings section registered', settingsRow !== undefined);
+// DSH 0.3.0-rc.3 removes the Settings → Plugins tab and renders a plugin's own
+// page from a `settings.section` entry; the id is what Settings opens by, so it
+// must be the namespace the Host registers, not an arbitrary id.
+ok('section id is the settings namespace', settingsRow?.options.id === 'cron-schedule', settingsRow?.options.id);
+ok('section label is a thunk (follows locale)', typeof settingsRow?.options.label === 'function');
+ok('section has a component', typeof settingsRow?.component === 'function');
 
 // --- the picker bridge the panel is injected with ---
 const injected = main?.options.inject;
@@ -304,7 +307,8 @@ ok('clearing the picker sends null', source.includes('draft.modelKey === "" ? nu
 ok('editor pre-fills the stored model', source.includes('modelKey: modelKey(job.model)'));
 ok('panel loads the settings route', source.includes('SETTINGS_URL'));
 ok('panel filters choices by the allow-list', source.includes('restricted') && source.includes('settings.allowedModels.some'));
-ok('card lives on the Plugin Configuration tab', source.includes('settings.plugin.item') && !source.includes('settings.general.item'));
+ok('card lives on the plugin settings page (settings.section)', source.includes('name: "settings.section"') && source.includes('id: SETTINGS_NAMESPACE') && !source.includes('name: "settings.plugin.item"'));
+ok('the settings page opens the card expanded', source.includes('el(ModelAllowListRow, { t, defaultOpen: true })'));
 ok('settings row saves the list', source.includes('allowedModels: (draft ?? []).map'));
 ok('settings row toggles entries', source.includes('onChange: () => toggle(keyOf(entry))'));
 // Two clicks can land before a re-render, so the draft update must be functional.
@@ -320,7 +324,8 @@ ok('settings row marks unsaved edits', source.includes('settings.unsaved'));
 ok('settings row shows the host reason for a refused save', source.includes('t("settings.saveFailed"), " ", state.error'));
 ok('settings row reports the entries the host dropped', source.includes('t("settings.dropped", { list: state.dropped.join(", ") })'));
 ok('settings row re-reads the saved list after saving', source.includes('await load();') && source.includes('dropped: Array.isArray(payload?.dropped) ? payload.dropped : []'));
-ok('settings row stays open after saving, so the outcome is visible', (source.match(/open: false/g) ?? []).length === 1);
+ok('settings row starts collapsed unless the page opens it', source.includes('open: defaultOpen === true'));
+ok('settings row stays open after saving, so the outcome is visible', source.includes('open: !current.open'));
 ok('table shows the model column', source.includes('column.model'));
 // --- no stale "deployment default" label, and the card owns the list ---
 ok('the picker names the effective model, not a deployment default', source.includes('named === undefined ? fallback.model : named.name'));
@@ -454,13 +459,30 @@ Object.assign(reactStub, {
 /** Canned Host answers, so the panel can mount without a server. */
 const cannedJobs = [
 	{ id: 'job-plain', name: 'Plain timer', expression: '0 9 * * *', description: 'daily', timeZone: 'UTC', workspacePath: '/tmp/p', prompt: 'p', enabled: true, gate: null, missed: [], alwaysNewChat: false },
-	{ id: 'job-gated', name: 'Gated bot', expression: '*/30 * * * *', description: 'every 30 min', timeZone: 'UTC', workspacePath: '/tmp/p', prompt: 'p', enabled: true, gate: { file: 'TODO.md', heading: 'Incoming' }, missed: [], alwaysNewChat: false, lastStatus: 'skipped', lastNote: 'no open tasks under "## Incoming"', sessionId: 'job-gated-chat-archived' }
+	{ id: 'job-gated', name: 'Gated bot', expression: '*/30 * * * *', description: 'every 30 min', timeZone: 'UTC', workspacePath: '/tmp/p', prompt: 'p', enabled: true, gate: { file: 'TODO.md', heading: 'Incoming' }, missed: [], alwaysNewChat: false, lastStatus: 'skipped', lastNote: 'no open tasks under "## Incoming"', sessionId: 'job-gated-chat-archived' },
+	// A job that missed runs while the Host was off: the panel shows the banner
+	// with its Run button, and the Host clears the list when that button posts.
+	{ id: 'job-missed', name: 'Missed bot', expression: '0 * * * *', description: 'hourly', timeZone: 'UTC', workspacePath: '/tmp/p', prompt: 'p', enabled: true, gate: null, missed: [1700000000000, 1700003600000], alwaysNewChat: false, lastStatus: 'succeeded', lastSessionId: null },
+	// A switched-off job that still carries a stale list (an older Host kept it):
+	// it never runs, so the banner must not appear for it at all.
+	{ id: 'job-off', name: 'Switched off bot', expression: '0 * * * *', description: 'hourly', timeZone: 'UTC', workspacePath: '/tmp/p', prompt: 'p', enabled: false, gate: null, missed: [1700000000000, 1700003600000, 1700007200000], alwaysNewChat: false }
 ];
-globalThis.fetch = async (url) => {
+/** The mutable Host answer: pressing Run must change what the next GET returns. */
+let jobsState = cannedJobs.map((job) => ({ ...job }));
+globalThis.fetch = async (url, init) => {
 	const text = String(url);
+	const method = init?.method ?? 'GET';
+	if (method === 'POST' && /\/jobs\/[^/?]+\/run$/.test(text)) {
+		const id = decodeURIComponent(text.split('/jobs/')[1].split('/run')[0]);
+		jobsState = jobsState.map((job) => (job.id === id
+			? { ...job, missed: [], lastStatus: 'succeeded', lastSessionId: 'chat-missed' }
+			: job));
+		const job = jobsState.find((entry) => entry.id === id);
+		return { ok: true, status: 200, async json() { return { ok: true, job, sessionId: job?.lastSessionId ?? null, lastStatus: job?.lastStatus ?? null }; } };
+	}
 	const payload = text.includes('/chats') ? { chats: [] }
 		: text.includes('/settings') ? { allowedModels: [], models: [], default: null }
-			: text.includes('/jobs') ? { revision: 1, jobs: cannedJobs }
+			: text.includes('/jobs') ? { revision: 1, jobs: jobsState }
 				: {};
 	return { ok: true, status: 200, async json() { return payload; } };
 };
@@ -545,6 +567,43 @@ ok('a skipped row explains itself', panelText.includes('job.skipped'), panelText
 // Archiving hides a chat but leaves it addressable: the table must warn that
 // the bound chat is invisible, or a successful run looks like a no-op.
 ok('a job bound to an archived chat says so', panelText.includes('column.chatArchived'), panelText.slice(0, 400));
+
+// --- pressing Run on a missed-runs banner answers it ---
+ok('the canned list has a job with missed runs',
+	(jobsState.find((job) => job.id === 'job-missed')?.missed ?? []).length === 2);
+ok('the panel renders a missed-runs banner', panelText.includes('missed.title'), panelText.slice(0, 300));
+// Only the enabled job may show it: a disabled schedule cannot miss a run, and
+// a stale list on one must stay invisible (the Host drops it on restart too).
+const bannerCount = panelText.split('missed.title').length - 1;
+ok('only the enabled job shows a missed banner', bannerCount === 1, String(bannerCount));
+ok('a disabled job with a stale list shows no banner', !panelText.includes('column.disabled') || bannerCount === 1, String(bannerCount));
+let bannerElement;
+walk(panelTree, (node) => {
+	if (bannerElement === undefined && typeof node.type === 'function' && node.type.name === 'MissedBanner') bannerElement = node;
+});
+ok('the panel mounts the missed banner', bannerElement !== undefined);
+let bannerRun;
+if (bannerElement !== undefined) {
+	hookCells.length = 0;
+	hookCursor = 0;
+	hookEffects = [];
+	const bannerTree = bannerElement.type(bannerElement.props);
+	walk(bannerTree, (node) => {
+		if (bannerRun !== undefined || node?.type !== 'button' || typeof node.props?.onClick !== 'function') return;
+		const label = Array.isArray(node.children) ? node.children.join('') : String(node.children ?? '');
+		if (label === 'missed.run') bannerRun = node;
+	});
+}
+ok('the missed banner offers Run', bannerRun !== undefined, treeText(bannerElement === undefined ? null : (() => { hookCursor = 0; return bannerElement.type(bannerElement.props); })()).slice(0, 200).replace(/\n/g, ' / '));
+if (bannerRun !== undefined) {
+	bannerRun.props.onClick();
+	await new Promise((resolve) => setTimeout(resolve, 20));
+}
+ok('pressing Run cleared the missed list in the Host answer',
+	(jobsState.find((job) => job.id === 'job-missed')?.missed ?? []).length === 0);
+const afterRunText = treeText(await render(main.component, propBag));
+ok('the missed banner is gone after Run', !afterRunText.includes('missed.title'), afterRunText.slice(0, 300));
+ok('the job still renders after the run', afterRunText.includes('Missed bot'));
 
 // The add form is an element in that tree; render it to inspect its fields.
 let formElement;

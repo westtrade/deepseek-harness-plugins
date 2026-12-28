@@ -267,10 +267,22 @@ export function createScheduler(options) {
 			onChange();
 			arm();
 		},
-		/** Run one job right now, out of band (the GUI's "run now" button). */
+		/**
+		 * Run one job right now, out of band (the GUI's "run now" button).
+		 *
+		 * Pressing Run on a missed-runs banner is the person answering that
+		 * banner, so the acknowledgement is cleared here and not left to the run
+		 * itself: the banner has to disappear even when the gate then finds no
+		 * work and the run is recorded as `skipped`, and a successful run must
+		 * not leave it behind either. Leaving it to `launch` did exactly that —
+		 * every press ran the task and the "runs were missed" notice stayed.
+		 */
 		async runNow(id) {
 			const job = store.get(id);
 			if (job === undefined) return false;
+			if ((job.missed ?? []).length > 0) {
+				await store.update(id, (current) => ({ ...current, missed: [] }));
+			}
 			await launch(id, now());
 			return true;
 		},

@@ -42,9 +42,11 @@ export const name = 'cron-schedule';
  * Services required: the Web server for the panel's route, the rest to run a
  * chat. `connection` is the composition's browser-auth carrier and is declared
  * so the human-only `autoCatchUp` flag can be attributed to a real browser
- * session (see {@link makeTrustCheck}).
+ * session (see {@link makeTrustCheck}); `connection.authentication` is listed
+ * too because `connection.admit()` verifies the credential through it, and a
+ * traceable call runs that read in the caller's injection scope.
  */
-export const inject = ['webServer', 'settings', 'connection', 'llm', 'agents', 'agentDefaultModel', 'workspaceRegistry', 'agentPresets', 'sessionTitle', 'sessionController', 'sessionQuery', 'sessions', 'sessionProjections'];
+export const inject = ['webServer', 'settings', 'connection', 'connection.authentication', 'llm', 'agents', 'agentDefaultModel', 'workspaceRegistry', 'agentPresets', 'sessionTitle', 'sessionController', 'sessionQuery', 'sessions', 'sessionProjections'];
 
 /** Exact route answering the job list and accepting mutations. */
 export const JOBS_PATH = '/api/cron-schedule/jobs';
@@ -114,10 +116,10 @@ async function readBody(req) {
  * Settings namespace this plugin publishes to the harness settings service.
  *
  * Registering here — rather than only keeping the value in the plugin's own
- * file — is what makes the card appear on Settings → Plugins → Plugin
- * Configuration, because that tab renders exactly the namespaces the Host
- * serves. The plugin's own store stays the fallback for a deployment with no
- * settings provider.
+ * file — is what lets the browser card read and save through the harness
+ * settings service: the client page is a `settings.section` entry that opens
+ * the namespace this Host serves. The plugin's own store stays the fallback
+ * for a deployment with no settings provider.
  */
 export const SETTINGS_NAMESPACE = 'cron-schedule';
 
@@ -281,26 +283,38 @@ export async function apply(ctx, config = {}) {
 	 * This is the only thing standing between the AI and the `autoCatchUp` flag,
 	 * so it does not trust the request body, a header the caller could set, or
 	 * which of our own routes was used. It asks the composition's `connection`
-	 * service, whose `requestRejection` applies the Host/Origin fence plus the
+	 * service, whose `admit` applies the Host/Origin fence and verifies the
 	 * signed browser cookie issued at login:
 	 *
-	 * - `undefined` means the request passed both — a human at the GUI.
-	 * - a status code (401/403) means it did not — the model's own tools, a
-	 *   `curl` from a shell tool, a script, or a LAN caller.
+	 * The routes are `auth: 'anonymous'` so the AI may list and run schedules
+	 * over HTTP too; the carrier only authenticates `required` routes, so an
+	 * anonymous handler receives no Peer and must ask Connection itself. A
+	 * `{ peer }` admission whose principal is the owner is a person at the GUI;
+	 * `{ rejection }` (401/403/503) is the AI's shell, a script, or a LAN
+	 * caller. DSH 0.3.0-rc.3 dropped the earlier `requestRejection` helper, so
+	 * `admit` is the supported one.
 	 *
-	 * When no `connection` service exists (a headless composition), nothing is
-	 * trusted, so the flag can never be raised there either.
+	 * When no `connection` service exists (a headless composition), or it offers
+	 * no `admit` (an older composition), nothing is trusted, so the flag can
+	 * never be raised there either.
 	 *
 	 * @param req - the incoming request.
 	 * @returns `{ trusted }` describing the caller.
 	 */
 	function trust(req) {
 		const connection = runtime.connection;
-		if (connection === undefined || connection === null || typeof connection.requestRejection !== 'function') {
+		if (connection === undefined || connection === null) {
 			return { trusted: false };
 		}
 		try {
-			return { trusted: connection.requestRejection(req) === undefined };
+			if (typeof connection.admit === 'function') {
+				const admission = connection.admit(req);
+				return { trusted: admission?.peer?.principal?.kind === 'owner' };
+			}
+			if (typeof connection.requestRejection === 'function') {
+				return { trusted: connection.requestRejection(req) === undefined };
+			}
+			return { trusted: false };
 		} catch (error) {
 			ctx.logger.warn(`cron-schedule: could not attribute the request: ${String(error?.message ?? error)}`);
 			return { trusted: false };
@@ -344,9 +358,9 @@ export async function apply(ctx, config = {}) {
 
 	/**
 	 * The plugin's own settings namespace, registered with the harness settings
-	 * service so it appears on Settings → Plugins → Plugin Configuration beside
-	 * the shipped cards. The store keeps the same value as a fallback for a
-	 * deployment that composes no settings provider.
+	 * service so the client's `settings.section` page (Расписания ИИ) can read
+	 * and save it through the shared config form. The store keeps the same value
+	 * as a fallback for a deployment that composes no settings provider.
 	 */
 	const settingsSection = registerSettingsSection(ctx, store, runtime.settings);
 
@@ -885,7 +899,7 @@ export async function apply(ctx, config = {}) {
 				{ method: 'GET', path: JOBS_PATH, humanOnly: false, purpose: 'list schedules with their next run and last outcome' },
 				{ method: 'POST', path: JOBS_PATH, humanOnly: false, purpose: 'create a schedule; ?action=dismiss-missed { id } clears missed runs' },
 				{ method: 'GET', path: `${JOB_PATH_PREFIX}<id>`, humanOnly: false, purpose: 'read one schedule' },
-				{ method: 'POST', path: `${JOB_PATH_PREFIX}<id>/run`, humanOnly: false, purpose: 'run now, out of band; answers sessionId/lastStatus of that run' },
+				{ method: 'POST', path: `${JOB_PATH_PREFIX}<id>/run`, humanOnly: false, purpose: 'run now, out of band; clears the missed-runs notice; answers sessionId/lastStatus of that run' },
 				{ method: 'POST', path: `${JOB_PATH_PREFIX}<id>`, humanOnly: false, purpose: 'patch a schedule (any subset of the job fields) or toggle enabled' },
 				{ method: 'DELETE', path: `${JOB_PATH_PREFIX}<id>`, humanOnly: false, purpose: 'delete a schedule' },
 				{ method: 'POST', path: `${JOB_PATH_PREFIX}preview`, humanOnly: false, purpose: '{ expression, timeZone } -> description + next occurrences' },
@@ -898,7 +912,8 @@ export async function apply(ctx, config = {}) {
 			notes: [
 				'Schedules are open to any caller: list, create, edit, run and delete all work for the AI too. Human-only: raising autoCatchUp (400 unless a signed browser session) and the model allow-list (POST …/settings).',
 				'Error answers are { error, field? }; a rejected field names itself in `field`.',
-				'Every run is synchronous from the route: when POST …/run answers, job.lastStatus is started | succeeded | failed and job.lastSessionId names the chat the run reached.'
+				'Every run is synchronous from the route: when POST …/run answers, job.lastStatus is started | succeeded | failed and job.lastSessionId names the chat the run reached.',
+				'Running a job by hand (POST …/run or cron_run) also clears its missed list: pressing Run answers the "runs were missed while DSH was off" notice, so the notice goes away even when the gate then skips the run.'
 			]
 		});
 	};

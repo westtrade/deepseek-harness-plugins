@@ -206,13 +206,6 @@ function fakeContext() {
 		sessionTitle: {
 			rename() {}
 		},
-		/**
-		 * The composition's browser-auth carrier. The real one applies a
-		 * Host/Origin fence plus the signed cookie from login and returns a status
-		 * code when a request fails either; `undefined` means a trusted browser.
-		 * The fake mirrors that contract so the human-only `autoCatchUp` rule is
-		 * exercised for real instead of being assumed.
-		 */
 		sessionController: {
 			async prompt(request, signal) {
 				signal?.throwIfAborted();
@@ -289,9 +282,20 @@ function fakeContext() {
 				throw new Error(`unknown provider ${provider}`);
 			}
 		},
+		/**
+		 * The composition's browser-auth carrier. The real one applies the
+		 * Host/Origin fence and verifies the signed cookie from login, answering
+		 * `{ peer }` for a live credential or `{ rejection: 401 | 403 | 503 }`
+		 * otherwise; only the owner principal is a person at the Web panel.
+		 * The fake mirrors that contract (DSH 0.3.0-rc.3 dropped the older
+		 * `requestRejection` helper) so the human-only `autoCatchUp` and
+		 * allow-list rules are exercised for real instead of being assumed.
+		 */
 		connection: {
-			requestRejection(request) {
-				return request?.headers?.cookie?.includes('dsh-auth-') === true ? undefined : 401;
+			admit(request) {
+				return request?.headers?.cookie?.includes('dsh-auth-') === true
+					? { peer: { principal: { kind: 'owner' } } }
+					: { rejection: 401 };
 			}
 		},
 		agents: agentsService,
@@ -419,7 +423,7 @@ try {
 	const manifestMethod = await call(manifestRoute.handler, 'POST', '/api/cron-schedule/manifest', {});
 	ok('manifest rejects writes', manifestMethod.status === 405, String(manifestMethod.status));
 
-	// --- the settings namespace, so the card appears under Plugin Configuration ---
+	// --- the settings namespace, so the browser settings page can read/save it ---
 	ok('settings namespace registered', host.ctx.settings.registered.has('cron-schedule'), [...host.ctx.settings.registered.keys()].join(','));
 	const registeredSchema = host.ctx.settings.registered.get('cron-schedule');
 	ok('namespace schema is callable as a resolver', typeof registeredSchema === 'function');

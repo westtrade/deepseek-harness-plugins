@@ -953,10 +953,10 @@ window.__ModuleLoader__.load({
 		* Plugin Configuration card for the model price labels: schedule in cron
 		* syntax, next/last refresh, and a manual refresh button.
 		*/
-		function ModelNamesCard({ t }) {
+		function ModelNamesCard({ t, defaultOpen = false }) {
 			const h = react.createElement;
 			const [state, setState] = react.useState({
-				open: false,
+				open: defaultOpen === true,
 				loading: true,
 				status: null,
 				draft: "",
@@ -1168,7 +1168,25 @@ window.__ModuleLoader__.load({
 							disabled: !dirty || state.saving,
 							onClick: save,
 							style: { ...primaryButton, opacity: !dirty || state.saving ? 0.4 : 1 }
-						}, t(state.saving ? "settings.saving" : "settings.save")))) : null);
+			}, t(state.saving ? "settings.saving" : "settings.save")))) : null);
+		}
+		/**
+		* This plugin's Settings page.
+		*
+		* DSH 0.3.0-rc.3 removed the Settings → Plugins tab (`settings.plugin.item`)
+		* that used to render ModelNamesCard. A plugin's own page is now a
+		* `settings.section` entry, which Settings lists by its `label` and opens;
+		* the wrapper puts the card on that page, expanded so the schedule and the
+		* refresh button are visible without a second click.
+		*/
+		function ProjectCostSettingsSection({ t }) {
+			const h = react.createElement;
+			return h("div", {
+				style: { maxWidth: "720px", display: "flex", flexDirection: "column", gap: "24px", color: "var(--dsw-alias-label-primary)" }
+			},
+				h("h2", { style: { margin: 0, fontSize: "16px", fontWeight: 500, lineHeight: "24px" } }, t("panel.title")),
+				h("ul", { style: { margin: 0, padding: 0, listStyle: "none" } },
+					h(ModelNamesCard, { t, defaultOpen: true })));
 		}
 		/**
 		* Client plugin body: register the panel icon (carrying the total spend) and
@@ -1196,11 +1214,18 @@ window.__ModuleLoader__.load({
 				order: 30,
 				locale: NS
 			}, ContextCostDock)), "project-cost: context cost dock");
-			ctx.effect(() => ctx.slots.inject("settings.plugin.item", () => ctx.slots.register({
-				name: "settings.plugin.item",
-				key: SETTINGS_NAMESPACE,
+			// DSH 0.3.0-rc.3 removed the Settings → Plugins tab that consumed
+			// `settings.plugin.item`, so the model price labels moved to this
+			// plugin's own Settings page: a `settings.section` entry. Settings lists
+			// it by its localized label and opens it by `id`; the id is the
+			// namespace the Host serves, the same pairing as before.
+			ctx.effect(() => ctx.slots.inject("settings.section", () => ctx.slots.register({
+				name: "settings.section",
+				id: SETTINGS_NAMESPACE,
+				order: 31,
+				label: () => t("panel.title"),
 				locale: NS
-			}, ModelNamesCard)), "project-cost: plugin settings card");
+			}, ProjectCostSettingsSection)), "project-cost: settings section");
 			ctx.effect(() => startTreeCosts(), "project-cost: tree badges");
 			ctx.effect(() => startChatCosts(), "project-cost: chat badges");
 		}

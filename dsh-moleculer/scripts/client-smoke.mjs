@@ -26,6 +26,7 @@ ok('bundle registers itself', captured?.id === 'dsh-moleculer', captured?.id);
 const registrations = [];
 const dictionaries = [];
 const languages = [];
+const configFormReads = [];
 const ctx = {
 	locale: {
 		bind: () => (key) => key,
@@ -38,26 +39,33 @@ const ctx = {
 		inject: (slot, callback) => { callback(); return () => {}; },
 		register: (options, component) => { registrations.push({ options, component }); return () => {}; }
 	},
-	settingsScope: {
-		bind: (spec) => ({
-			getSnapshot: () => ({ value: {}, revision: 0, status: "host", writable: true }),
-			subscribe: () => () => {},
-			set: async () => {},
-			unset: async () => {}
-		})
+	// DSH 0.3.0-rc.3 serves settings through one shared form per Host entry;
+	// `settingsScope` (the old binding service) no longer exists.
+	configForms: {
+		get: (id) => {
+			configFormReads.push(id);
+			return {
+				getSnapshot: () => ({ value: {}, revision: 0, status: "ready", writable: true }),
+				subscribe: () => () => {},
+				set: async () => true,
+				unset: async () => true
+			};
+		}
 	},
 	effect: (factory) => factory()
 };
 const exportsObject = captured.factory(requireShim);
 ok('exports apply', typeof exportsObject.apply === 'function');
-ok('inject names the needed services', JSON.stringify(exportsObject.inject) === JSON.stringify(['slots', 'locale', 'settingsScope']), JSON.stringify(exportsObject.inject));
+ok('inject names the needed services', JSON.stringify(exportsObject.inject) === JSON.stringify(['slots', 'locale', 'configForms']), JSON.stringify(exportsObject.inject));
 exportsObject.apply(ctx);
 
-const card = registrations.find((entry) => entry.options.name === 'settings.plugin.item');
-ok('the settings card is registered', card !== undefined);
-ok('the card claims the settings namespace as a KEYED slot key', card?.options.key === 'dsh-moleculer', JSON.stringify(card?.options));
+const card = registrations.find((entry) => entry.options.name === 'settings.section');
+ok('the settings section is registered', card !== undefined);
+ok('the section claims the settings namespace as its id', card?.options.id === 'dsh-moleculer', JSON.stringify(card?.options));
 ok('the card declares the copy namespace', card?.options.locale === 'moleculer', String(card?.options.locale));
-ok('the card bridges the settings scope', typeof card?.options.inject === 'function' && card.options.inject().host !== undefined);
+ok('the card bridges the shared config form', typeof card?.options.inject === 'function' && card.options.inject().host !== undefined);
+ok('the section label follows the locale', typeof card?.options.label === 'function');
+ok('the shared form is requested for this plugin namespace', configFormReads.includes('dsh-moleculer'), JSON.stringify(configFormReads));
 
 const dictionary = dictionaries.find((entry) => entry.ns === 'moleculer');
 const enKeys = Object.keys(dictionary?.dicts.en ?? {});
@@ -65,17 +73,19 @@ const ruKeys = Object.keys(dictionary?.dicts.ru ?? {});
 const zhKeys = Object.keys(dictionary?.dicts.zh ?? {});
 ok('three dictionaries ship', enKeys.length > 15, String(enKeys.length));
 ok('all dictionaries share one key set', enKeys.length === zhKeys.length && zhKeys.length === ruKeys.length && enKeys.every((k) => zhKeys.includes(k) && ruKeys.includes(k)), `${enKeys.length}/${zhKeys.length}/${ruKeys.length}`);
-ok('the plugin still applies when Russian is already registered', registrations.some((entry) => entry.options.name === 'settings.plugin.item'), 'a duplicate language must not sink the card');
+ok('the plugin still applies when Russian is already registered', registrations.some((entry) => entry.options.name === 'settings.section'), 'a duplicate language must not sink the card');
 ok('it attempts to offer the Russian pack', languages.some((entry) => entry.id === 'ru' && entry.fallback === 'en'), JSON.stringify(languages));
 
 ok('the card reads the host state route', source.includes('/api/moleculer/state'));
-ok('the card writes through the settings scope', source.includes('host.set('));
+ok('the card writes through the shared config form', source.includes('host.set(') && source.includes('ctx.configForms.get('));
+ok('the card reports a write the Host refused', source.includes('settings.refused') && source.includes('accepted.some('));
+ok('the card subscribes to shared form updates', source.includes('host.subscribe('));
 ok('the card offers every supported transporter', ['TCP', 'NATS', 'Redis', 'MQTT', 'AMQP'].every((name) => source.includes(`"${name}"`)));
 ok('the card validates the port', source.includes('port must be 1-65535'));
 ok('the card polls the mesh state', source.includes('setInterval'));
 ok('the card reuses the shell chevron', source.includes('primitives.IconChevronDownOutlineRegular'));
 ok('the card collapses and expands', source.includes('aria-expanded') && source.includes('open ? body : null'));
-ok('the card starts collapsed, like every shipped card', source.includes('react.useState(false)'));
+ok('the card starts collapsed unless its settings page opens it', source.includes('react.useState(defaultOpen === true)') && source.includes('el(MeshSettingsCard, { t, host, defaultOpen: true })'));
 ok('the card copies the shipped card styles', source.includes('dshmca_card') && source.includes('border-radius:16px') && source.includes('padding:14px 16px'));
 ok('the card injects its own stylesheet', source.includes('dsh-moleculer/settings-card.css'));
 

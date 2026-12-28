@@ -10,8 +10,13 @@ window.__ModuleLoader__.load({
 		//#region lib/types/client/index.js
 		/** This package's copy namespace. */
 		const NS = "moleculer";
-		/** Services the browser half needs: the slot registry, copy, and settings. */
-		const inject = ["slots", "locale", "settingsScope"];
+		/**
+		* Services the browser half needs: the slot registry, copy, and the shared
+		* settings forms. `settingsScope` was the pre-0.3.0 binding service; DSH
+		* 0.3.0-rc.3 replaced it with `configForms` (one shared form per Host entry),
+		* so the old name would leave this browser half pending forever.
+		*/
+		const inject = ["slots", "locale", "configForms"];
 		/** Settings namespace the Host half registered. */
 		const SETTINGS_NS = "dsh-moleculer";
 		/** Host route with the live mesh state. */
@@ -34,6 +39,7 @@ window.__ModuleLoader__.load({
 			"settings.applying": "Applying…",
 			"settings.saved": "Saved",
 			"settings.invalid": "Check the settings: {message}",
+			"settings.refused": "The Host refused to save the settings.",
 			"state.title": "Live mesh",
 			"state.stopped": "Broker is not running",
 			"state.catalog": "{count} action(s) reachable",
@@ -58,6 +64,7 @@ window.__ModuleLoader__.load({
 			"settings.applying": "应用中…",
 			"settings.saved": "已保存",
 			"settings.invalid": "请检查设置：{message}",
+			"settings.refused": "宿主拒绝保存这些设置。",
 			"state.title": "实时网格",
 			"state.stopped": "Broker 未运行",
 			"state.catalog": "可调用动作：{count} 个",
@@ -82,6 +89,7 @@ window.__ModuleLoader__.load({
 			"settings.applying": "Применение…",
 			"settings.saved": "Сохранено",
 			"settings.invalid": "Проверьте настройки: {message}",
+			"settings.refused": "Хост отклонил сохранение настроек.",
 			"state.title": "Живая сеть",
 			"state.stopped": "Брокер не запущен",
 			"state.catalog": "Действий доступно: {count}",
@@ -173,13 +181,16 @@ window.__ModuleLoader__.load({
 		* The live mesh below it is the Host's own view, so what the person sees is
 		* what the model gets.
 		*/
-		function MeshSettingsCard({ t, host }) {
-			const [open, setOpen] = react.useState(false);
+		function MeshSettingsCard({ t, host, defaultOpen = false }) {
+			const [open, setOpen] = react.useState(defaultOpen === true);
 			const [draft, setDraft] = react.useState(null);
 			const [busy, setBusy] = react.useState(false);
 			const [notice, setNotice] = react.useState(null);
 			const [state, setState] = react.useState(null);
-			const snapshot = host.getSnapshot();
+			// The shared form is an external store: subscribe so a value accepted
+			// elsewhere (or a Host refresh) reaches this card without a remount.
+			const [snapshot, setSnapshot] = react.useState(() => host.getSnapshot());
+			react.useEffect(() => host.subscribe(() => setSnapshot(host.getSnapshot())), [host]);
 			const saved = snapshot?.value ?? {};
 			react.useEffect(() => {
 				if (draft !== null) return;
@@ -210,13 +221,17 @@ window.__ModuleLoader__.load({
 				try {
 					const port = Number(draft.port);
 					if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("port must be 1-65535");
-					await Promise.all([
+					const accepted = await Promise.all([
 						host.set("namespace", draft.namespace.trim()),
 						host.set("transporter", draft.transporter),
 						host.set("host", draft.host.trim()),
 						host.set("port", port),
 						host.set("nodeID", draft.nodeID.trim())
 					]);
+					// ConfigForm.set resolves false when the Host refuses a write (for
+					// example a read-only document) instead of rejecting; without this
+					// check "Saved" would be shown for a change that never landed.
+					if (accepted.some((entry) => entry !== true)) throw new Error(t("settings.refused"));
 					setNotice(t("settings.saved"));
 					await loadState();
 				} catch (error) {
@@ -274,8 +289,24 @@ window.__ModuleLoader__.load({
 				open ? body : null);
 		}
 		/**
-		* Client plugin body: the settings card, shown on the Plugins settings tab.
-		* @param ctx - client root context carrying slots, locale, and settingsScope.
+		* This plugin's Settings page.
+		*
+		* DSH 0.3.0-rc.3 removed the Settings → Plugins tab (`settings.plugin.item`)
+		* that used to render MeshSettingsCard. A plugin's own page is now a
+		* `settings.section` entry, listed by its `label` and opened by its `id`.
+		* The wrapper puts the card on that page, expanded on arrival.
+		*/
+		function MoleculerSettingsSection({ t, host }) {
+			return el("div", {
+				style: { maxWidth: "720px", display: "flex", flexDirection: "column", gap: "24px", color: "var(--dsw-alias-label-primary)" }
+			},
+				el("h2", { style: { margin: 0, fontSize: "16px", fontWeight: 500, lineHeight: "24px" } }, t("panel.title")),
+				el("ul", { style: { margin: 0, padding: 0, listStyle: "none" } },
+					el(MeshSettingsCard, { t, host, defaultOpen: true })));
+		}
+		/**
+		* Client plugin body: the settings page and its card.
+		* @param ctx - client root context carrying slots, locale, and configForms.
 		*/
 		function apply(ctx) {
 			const t = ctx.locale.bind(NS);
@@ -284,7 +315,7 @@ window.__ModuleLoader__.load({
 				ensureCardStyle();
 				return () => document.querySelector(`style[data-plugin-css=${JSON.stringify(CARD_STYLE_TAG)}]`)?.remove();
 			}, "moleculer: card styles");
-			const host = ctx.settingsScope.bind({ namespace: SETTINGS_NS });
+			const host = ctx.configForms.get(SETTINGS_NS);
 			ctx.effect(() => {
 				// Another plugin may already have registered Russian: `addLanguage`
 				// throws on a duplicate id, and one plugin failing to apply must not
@@ -296,15 +327,19 @@ window.__ModuleLoader__.load({
 				}
 			}, "moleculer: russian language pack");
 			ctx.effect(() => ctx.locale.register(NS, { zh, en, ru }), "moleculer: dictionaries");
-			ctx.effect(() => ctx.slots.inject("settings.plugin.item", () => ctx.slots.register({
-				name: "settings.plugin.item",
-				// KEYED slot: the Plugins tab dispatches by `entryKey`, which is the
-				// settings namespace, so the card must claim that key (not an `id`).
-				key: SETTINGS_NS,
-				order: 40,
+			// DSH 0.3.0-rc.3 removed the Settings → Plugins tab that consumed
+			// `settings.plugin.item`, so the mesh card moved to this plugin's own
+			// Settings page: a `settings.section` entry. Settings lists it by its
+			// localized label and opens it by `id`; the id is the namespace the Host
+			// registers, the same pairing as before.
+			ctx.effect(() => ctx.slots.inject("settings.section", () => ctx.slots.register({
+				name: "settings.section",
+				id: SETTINGS_NS,
+				order: 32,
+				label: () => t("panel.title"),
 				locale: NS,
 				inject: () => ({ host })
-			}, MeshSettingsCard)), "moleculer: settings card");
+			}, MoleculerSettingsSection)), "moleculer: settings section");
 		}
 		//#endregion
 		exports.apply = apply;

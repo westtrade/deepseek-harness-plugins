@@ -787,6 +787,10 @@ window.__ModuleLoader__.load({
 		/** The missed-runs banner for one job. */
 		function MissedBanner({ job, t, onChanged, onError, openChat }) {
 			const [busy, setBusy] = react.useState(false);
+			// A switched-off schedule never runs, so it cannot have missed a run:
+			// the Host clears the list when a job is disabled, and this guard keeps
+			// a stale record from putting a banner on a disabled row.
+			if (job.enabled !== true) return null;
 			if (!Array.isArray(job.missed) || job.missed.length === 0) return null;
 			const run = async () => {
 				setBusy(true);
@@ -1401,7 +1405,7 @@ window.__ModuleLoader__.load({
 			const modelChoices = restricted
 				? settings.models.filter((entry) => settings.allowedModels.some((allowed) => allowed.provider === entry.provider && allowed.model === entry.model))
 				: settings.models;
-			const missed = state.jobs.filter((job) => Array.isArray(job.missed) && job.missed.length > 0);
+			const missed = state.jobs.filter((job) => job.enabled === true && Array.isArray(job.missed) && job.missed.length > 0);
 			const workspaceOptions = workspaces.map((workspace) => ({
 				id: workspace.workspaceId ?? workspace.id ?? workspace.path,
 				path: workspace.path,
@@ -1529,7 +1533,7 @@ window.__ModuleLoader__.load({
 		* bounds what the AI can schedule. Writing it is refused by the Host for
 		* anything but an authenticated browser session.
 		*/
-		function ModelAllowListRow({ t }) {
+		function ModelAllowListRow({ t, defaultOpen = false }) {
 			/**
 			 * Staged form state: the served catalog, the saved list, and the drafts.
 			 *
@@ -1539,7 +1543,7 @@ window.__ModuleLoader__.load({
 			 * are shown: a save that silently does nothing is indistinguishable
 			 * from a panel that is broken.
 			 */
-			const [state, setState] = react.useState({ allowedModels: [], models: [], loading: true, saving: false, loadError: null, error: null, dropped: [], open: false });
+			const [state, setState] = react.useState({ allowedModels: [], models: [], loading: true, saving: false, loadError: null, error: null, dropped: [], open: defaultOpen === true });
 			/**
 			 * Draft selection while the card holds unsaved edits, as an array of
 			 * `"provider\u0000model"` keys. Keys (not objects) are the single
@@ -1779,6 +1783,23 @@ window.__ModuleLoader__.load({
 						}, t(state.saving ? "settings.saving" : "settings.save")))) : null);
 		}
 		/**
+		* This plugin's Settings page.
+		*
+		* DSH 0.3.0-rc.3 removed the Settings → Plugins tab (`settings.plugin.item`)
+		* that used to render ModelAllowListRow. A plugin's own page is now a
+		* `settings.section` entry, which Settings lists by its `label` and opens;
+		* the wrapper puts the card on that page, expanded so the list is visible
+		* without a second click.
+		*/
+		function CronSettingsSection({ t }) {
+			return el("div", {
+				style: { maxWidth: "720px", display: "flex", flexDirection: "column", gap: "24px", color: "var(--dsw-alias-label-primary)" }
+			},
+				el("h2", { style: { margin: 0, fontSize: "16px", fontWeight: 500, lineHeight: "24px" } }, t("panel.title")),
+				el("ul", { style: { margin: 0, padding: 0, listStyle: "none" } },
+					el(ModelAllowListRow, { t, defaultOpen: true })));
+		}
+		/**
 		* Client plugin body: the sidebar row carrying the clock glyph and the main
 		* panel with the schedule table.
 		* @param ctx - client root context carrying slots, locale, and uiWorkspace.
@@ -1820,15 +1841,18 @@ window.__ModuleLoader__.load({
 					openChat: (sessionId) => openChat(ctx, sessionId)
 				})
 			}, CronPanel)), "cron-schedule: panel body");
-			// The model allow-list is a Plugin Configuration card. The tab
-			// dispatches `settings.plugin.item` by settings namespace, so the key
-			// must be the namespace the Host registers — that pairing is what makes
-			// the card appear under Settings → Plugins → Plugin Configuration.
-			ctx.effect(() => ctx.slots.inject("settings.plugin.item", () => ctx.slots.register({
-				name: "settings.plugin.item",
-				key: SETTINGS_NAMESPACE,
+			// DSH 0.3.0-rc.3 removed the Settings → Plugins tab that consumed
+			// `settings.plugin.item`, so the model allow-list moved to this plugin's
+			// own Settings page: a `settings.section` entry. Settings lists it by
+			// its localized label and opens it by `id`; the id is the namespace the
+			// Host serves, the same pairing as before.
+			ctx.effect(() => ctx.slots.inject("settings.section", () => ctx.slots.register({
+				name: "settings.section",
+				id: SETTINGS_NAMESPACE,
+				order: 30,
+				label: () => t("panel.title"),
 				locale: NS
-			}, ModelAllowListRow)), "cron-schedule: plugin settings card");
+			}, CronSettingsSection)), "cron-schedule: settings section");
 		}
 		//#endregion
 		exports.apply = apply;
