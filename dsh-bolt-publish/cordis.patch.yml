@@ -1,0 +1,6 @@
+# Install:
+#   dsh plugin --profile <name> add "github:westtrade/deepseek-harness-plugins#main&path:/dsh-bolt-publish"
+- insert:
+    - id: bolt-publish
+      name: dsh-bolt-publish
+      config: {}

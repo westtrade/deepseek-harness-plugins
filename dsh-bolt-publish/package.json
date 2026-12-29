@@ -1,0 +1,41 @@
+{
+  "name": "dsh-bolt-publish",
+  "version": "0.1.0",
+  "description": "Direct Bolt publish buttons: one LLM call names the commit, then the script commits, pushes and optionally deploys",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "scripts",
+    "README.md",
+    "cordis.patch.yml"
+  ],
+  "scripts": {
+    "test": "node scripts/host-test.mjs && node scripts/client-smoke.mjs",
+    "test:host": "node scripts/host-test.mjs",
+    "test:client": "node scripts/client-smoke.mjs"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": []
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "plugin",
+    "bolt",
+    "git",
+    "deploy"
+  ],
+  "license": "MIT"
+}
