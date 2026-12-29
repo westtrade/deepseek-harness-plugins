@@ -98,13 +98,21 @@ export function createScheduler(options) {
 	 *
 	 * @param id - job id.
 	 * @param at - the due instant being served.
+	 * @param recovery - true when this launch answers missed runs (an
+	 *   automatic catch-up at startup or a person pressing Run on the
+	 *   missed-runs notice), which is what puts the job into the recovery
+	 *   report with `catchUpAt`. Any ordinary run clears that marker: the
+	 *   report is about the catch-up, and once the schedule fires again the
+	 *   catch-up has been superseded.
 	 */
-	async function launch(id, at) {
+	async function launch(id, at, recovery = false) {
 		if (inFlight.has(id)) return;
 		inFlight.add(id);
 		const startedAt = now();
 		await store.update(id, (job) => ({
 			...job,
+			/* eslint-disable-next-line no-undefined -- clearing a previous recovery marker */
+			catchUpAt: recovery ? startedAt : undefined,
 			lastRunAt: startedAt,
 			lastStatus: 'started',
 			runs: appendRun(job.runs, { at: startedAt, status: 'started' })
@@ -241,7 +249,13 @@ export function createScheduler(options) {
 					await store.update(job.id, () => ({ ...reconciled, missed: [] }));
 					continue;
 				}
-				await store.update(job.id, () => reconciled);
+				// A fresh start begins a new recovery window: whatever the previous
+				// process resumed is no longer "being continued".
+				await store.update(job.id, () => ({
+					...reconciled,
+					/* eslint-disable-next-line no-undefined -- clearing a previous recovery marker */
+					catchUpAt: undefined
+				}));
 			}
 			onChange();
 			arm();
@@ -249,7 +263,7 @@ export function createScheduler(options) {
 			// the remaining jobs.
 			for (const entry of catchUp) {
 				logger?.info?.(`cron-schedule: catching up "${entry.name}" after downtime (${entry.count} missed run(s))`);
-				await launch(entry.id, nowMs);
+				await launch(entry.id, nowMs, true);
 			}
 		},
 		/** Stop the timer and wait for in-flight runs to settle. */
@@ -280,15 +294,34 @@ export function createScheduler(options) {
 		async runNow(id) {
 			const job = store.get(id);
 			if (job === undefined) return false;
-			if ((job.missed ?? []).length > 0) {
+			const wasMissed = (job.missed ?? []).length > 0;
+			if (wasMissed) {
 				await store.update(id, (current) => ({ ...current, missed: [] }));
 			}
-			await launch(id, now());
+			// A manual press that answers missed runs is a recovery too, so the
+			// job joins the same "Продолжен" report as an automatic catch-up.
+			await launch(id, now(), wasMissed);
 			return true;
 		},
 		/** Drop a job's recorded missed occurrences without running them. */
 		async dismissMissed(id) {
 			await store.update(id, (job) => ({ ...job, missed: [] }));
+			onChange();
+		},
+		/**
+		 * Hide the whole recovery report: drop every job's missed occurrences
+		 * and clear the `catchUpAt` markers, without running anything.
+		 */
+		async dismissRecovery() {
+			for (const job of store.list()) {
+				if ((job.missed ?? []).length === 0 && job.catchUpAt === undefined) continue;
+				await store.update(job.id, (current) => ({
+					...current,
+					missed: [],
+					/* eslint-disable-next-line no-undefined -- closing the recovery report */
+					catchUpAt: undefined
+				}));
+			}
 			onChange();
 		},
 		/** Re-arm after an external mutation (create/delete/toggle). */

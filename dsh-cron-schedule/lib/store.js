@@ -330,6 +330,11 @@ export function normalizeJob(input, base, now, allowed, available) {
 		// accrued list instead of keeping it, so a disabled row cannot go on
 		// announcing "32 runs were missed" months after it was turned off.
 		missed: enabled === true ? base?.missed ?? [] : [],
+		// When the current process answered this job's missed runs (recovered it
+		// at startup or when a person pressed Run): the recovery panel shows the
+		// job as "Продолжен" until the report is hidden or the schedule fires
+		// again. Never read from input, like the rest of the run bookkeeping.
+		...(enabled === true && Number.isFinite(base?.catchUpAt) ? { catchUpAt: base.catchUpAt } : {}),
 		runs: base?.runs ?? []
 	};
 }
@@ -388,6 +393,7 @@ export function jobView(job, locale = 'ru', now = Date.now()) {
 		lastError: job.lastError ?? null,
 		lastNote: job.lastNote ?? null,
 		missed: [...(job.missed ?? [])],
+		catchUpAt: Number.isFinite(job.catchUpAt) ? job.catchUpAt : null,
 		runs: [...(job.runs ?? [])],
 		overdue: job.enabled && job.nextRunAt !== undefined && job.nextRunAt <= now
 	};
@@ -442,6 +448,7 @@ function reviveJob(raw) {
 		...(typeof raw.briefSessionId === 'string' ? { briefSessionId: raw.briefSessionId } : {}),
 		...(typeof raw.briefHash === 'string' ? { briefHash: raw.briefHash } : {}),
 		missed: raw.enabled !== false && Array.isArray(raw.missed) ? raw.missed.filter((value) => Number.isFinite(value)) : [],
+		...(raw.enabled !== false && Number.isFinite(raw.catchUpAt) ? { catchUpAt: raw.catchUpAt } : {}),
 		runs: Array.isArray(raw.runs) ? raw.runs.filter((entry) => entry !== null && typeof entry === 'object') : []
 	};
 }

@@ -5,6 +5,10 @@ window.__ModuleLoader__.load({
 		var exports = module.exports;
 		Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
 		let react = require("react");
+		// Portals: the missed-runs report is rendered INSIDE DSH's own
+		// session-recovery card (see CronRecoveryOverlay), so one panel carries
+		// both the continued chats and the schedules that still need a run.
+		const reactDom = require("react-dom");
 		// The harness's own widgets, so this card matches the shipped ones
 		// (the Subagent settings card uses exactly these).
 		const primitives = require("@deepseek-ai/dsh-client-ui-primitives");
@@ -27,6 +31,16 @@ window.__ModuleLoader__.load({
 		const SETTINGS_NAMESPACE = "cron-schedule";
 		/** Poll interval while the panel is open. */
 		const REFRESH_MS = 20000;
+		/** Poll interval of the recovery overlay: the Host's timer can add missed runs. */
+		const OVERLAY_REFRESH_MS = 20000;
+		/**
+		 * The module name DSH's session-auto-resume plugin registers its recovery
+		 * card under (its slot anchor carries it in `data-plugin`). The overlay
+		 * finds that card by name and portals this plugin's section into it.
+		 */
+		const RECOVERY_MODULE = "session-auto-resume";
+		/** Slot entry id of the missed-runs report in `shell.overlay`. */
+		const OVERLAY_ID = "cron-schedule.recovery";
 		const en = {
 			"panel.title": "AI schedules",
 			"panel.subtitle": "At each due time a new chat starts in the chosen folder and receives the task",
@@ -141,6 +155,19 @@ window.__ModuleLoader__.load({
 			"missed.hint": "The time passed, but no chat was started. Run them or dismiss.",
 			"missed.run": "Run",
 			"missed.dismiss": "Dismiss",
+			"overlay.heading": "Missed runs",
+			"overlay.hint": "These runs were missed while DSH was off. Run them here — the task starts now.",
+			"overlay.resumed": "Continued",
+			"overlay.resuming": "Continuing",
+			"overlay.skipped": "Skipped",
+			"overlay.failed": "Failed",
+			"overlay.queued": "Waiting",
+			"overlay.run": "Run",
+			"overlay.running": "Starting…",
+			"overlay.runAll": "Run all",
+			"overlay.hide": "Hide",
+			"overlay.openChat": "Open the chat: {name}",
+			"overlay.missedAt": "Missed at {times}",
 			"preset.custom": "Custom expression",
 			"preset.hourly": "Every hour",
 			"preset.every30": "Every 30 minutes",
@@ -271,6 +298,19 @@ window.__ModuleLoader__.load({
 			"missed.hint": "Время прошло, но чат не был запущен. Запустите их или скройте.",
 			"missed.run": "Запустить",
 			"missed.dismiss": "Скрыть",
+			"overlay.heading": "Пропущенные запуски",
+			"overlay.hint": "Эти запуски пропущены, пока DSH был выключен. Запустите их здесь — задача выполнится сейчас.",
+			"overlay.resumed": "Продолжен",
+			"overlay.resuming": "Продолжается",
+			"overlay.skipped": "Пропущен",
+			"overlay.failed": "Ошибка",
+			"overlay.queued": "Ожидание",
+			"overlay.run": "Запустить",
+			"overlay.running": "Запуск…",
+			"overlay.runAll": "Запустить все",
+			"overlay.hide": "Скрыть",
+			"overlay.openChat": "Открыть чат: {name}",
+			"overlay.missedAt": "Пропущен: {times}",
 			"preset.custom": "Своё выражение",
 			"preset.hourly": "Каждый час",
 			"preset.every30": "Каждые 30 минут",
@@ -393,6 +433,19 @@ window.__ModuleLoader__.load({
 			"missed.hint": "时间已过，但没有启动会话。可以补跑或忽略。",
 			"missed.run": "补跑",
 			"missed.dismiss": "忽略",
+			"overlay.heading": "错过的运行",
+			"overlay.hint": "DSH 关闭期间错过了这些运行；在这里补跑会立即执行任务。",
+			"overlay.resumed": "已继续",
+			"overlay.resuming": "正在继续",
+			"overlay.skipped": "已跳过",
+			"overlay.failed": "继续失败",
+			"overlay.queued": "等待中",
+			"overlay.run": "补跑",
+			"overlay.running": "启动中…",
+			"overlay.runAll": "全部补跑",
+			"overlay.hide": "忽略",
+			"overlay.openChat": "打开会话：{name}",
+			"overlay.missedAt": "错过时间：{times}",
 			"preset.custom": "自定义表达式",
 			"preset.hourly": "每小时",
 			"preset.every30": "每 30 分钟",
@@ -561,6 +614,28 @@ window.__ModuleLoader__.load({
 			}
 			return false;
 		}
+		/**
+		 * Listeners told that the job list changed (a run started, a notice was
+		 * dismissed, a job was saved). The recovery overlay and the open panel
+		 * poll on a timer; this makes them refresh at once after their own
+		 * actions, so "Запустить" updates the list and the badge without waiting.
+		 */
+		let jobsChangedListeners = [];
+		function onJobsChanged(listener) {
+			jobsChangedListeners.push(listener);
+			return () => {
+				jobsChangedListeners = jobsChangedListeners.filter((entry) => entry !== listener);
+			};
+		}
+		function announceJobsChanged() {
+			for (const listener of jobsChangedListeners.slice()) {
+				try {
+					listener();
+				} catch {
+					// One component failing to refresh must not stop the others.
+				}
+			}
+		}
 		/** One host call; throws the server's message on a non-2xx answer. */
 		async function callHost(method, url, body) {
 			const response = await fetch(url, {
@@ -583,6 +658,7 @@ window.__ModuleLoader__.load({
 				error.field = payload?.field;
 				throw error;
 			}
+			if (method !== "GET" && method !== "HEAD") announceJobsChanged();
 			return payload;
 		}
 		/**
@@ -1800,6 +1876,281 @@ window.__ModuleLoader__.load({
 					el(ModelAllowListRow, { t, defaultOpen: true })));
 		}
 		/**
+		 * The missed-runs report shown in DSH's session-recovery card.
+		 *
+		 * The recovery card (`@deepseek-ai/dsh-session-auto-resume`) lives in the
+		 * `shell.overlay` list slot and shows the chats a restart interrupted.
+		 * Schedules that missed a run while DSH was off are the same kind of
+		 * problem, so they belong in that card: this component registers its own
+		 * `shell.overlay` entry and, while the core card is on screen, portals
+		 * its section into the card's `<section>` element — the person sees one
+		 * panel: continued chats, then schedules with a «Запустить» button each
+		 * and «Запустить все» at the bottom. When the core card is absent the
+		 * same section renders as its own floating card of the same width.
+		 *
+		 * A job that missed runs while DSH was off has `missed` non-empty; one
+		 * that caught up (at startup or by pressing Run) has `catchUpAt` and
+		 * shows the way the core card shows a continued chat: title (clicking
+		 * opens the chat) plus "Продолжен" / "Продолжается" / "Ошибка".
+		 */
+		function CronRecoveryOverlay({ t, openChat }) {
+			/** The job list as the Host last answered it; null until the first answer. */
+			const [jobs, setJobs] = react.useState(null);
+			/** Last action error, shown above the buttons. */
+			const [error, setError] = react.useState(null);
+			/** Busy keys: a job id, `runAll`, or `hide`. */
+			const [busy, setBusy] = react.useState({});
+			/** The core recovery card's `<section>` when it is on screen. */
+			const [host, setHost] = react.useState(null);
+			const load = react.useCallback(async () => {
+				try {
+					const payload = await callHost("GET", JOBS_URL);
+					setJobs(Array.isArray(payload?.jobs) ? payload.jobs : []);
+					setError(null);
+				} catch (err) {
+					// Leave the previous list on screen; the panel reports the error
+					// itself, this overlay just stops refreshing until the Host answers.
+					setError(err.message);
+				}
+			}, []);
+			react.useEffect(() => {
+				void load();
+				const timer = setInterval(() => void load(), OVERLAY_REFRESH_MS);
+				const stopListening = onJobsChanged(() => void load());
+				const dom = typeof window !== "undefined" && typeof document !== "undefined"
+					&& typeof window.addEventListener === "function"
+					&& typeof document.addEventListener === "function";
+				const onVisible = () => {
+					if (document.visibilityState === "visible") void load();
+				};
+				if (dom) {
+					window.addEventListener("focus", onVisible);
+					document.addEventListener("visibilitychange", onVisible);
+				}
+				return () => {
+					clearInterval(timer);
+					stopListening();
+					if (dom) {
+						window.removeEventListener("focus", onVisible);
+						document.removeEventListener("visibilitychange", onVisible);
+					}
+				};
+			}, [load]);
+			react.useEffect(() => {
+				if (typeof document === "undefined" || typeof MutationObserver === "undefined") return undefined;
+				/**
+				 * The core recovery card's `<section>`, if DSH has it on screen.
+				 * List-slot entries are wrapped in `[data-slot-item][data-plugin]`
+				 * anchors; the core card renders one `<section>` inside its anchor.
+				 */
+				const locate = () => {
+					const overlay = document.querySelector("[data-shell-overlay]");
+					if (overlay === null) return null;
+					for (const anchor of overlay.querySelectorAll("[data-slot-item]")) {
+						const plugin = anchor.getAttribute("data-plugin") ?? "";
+						if (!plugin.includes(RECOVERY_MODULE)) continue;
+						const section = anchor.querySelector("section");
+						if (section !== null) return section;
+					}
+					return null;
+				};
+				const sync = () => setHost((current) => {
+					const next = locate();
+					return next === current ? current : next;
+				});
+				sync();
+				const root = document.querySelector("[data-shell-overlay]") ?? document.body;
+				if (root === null) return undefined;
+				const observer = new MutationObserver(sync);
+				observer.observe(root, { childList: true, subtree: true });
+				return () => observer.disconnect();
+			}, []);
+			const active = jobs ?? [];
+			// A job that caught up is shown as resumed; one that has not is pending
+			// with a Run button. Disabled schedules never run, so they never show.
+			const recovered = active.filter((job) => job.enabled === true && typeof job.catchUpAt === "number");
+			const pending = active.filter((job) => job.enabled === true
+				&& typeof job.catchUpAt !== "number"
+				&& Array.isArray(job.missed) && job.missed.length > 0);
+			if (jobs === null || (recovered.length === 0 && pending.length === 0)) return null;
+			const setBusyKey = (key, value) => setBusy((current) => {
+				const next = { ...current };
+				if (value) next[key] = true;
+				else delete next[key];
+				return next;
+			});
+			const runJob = async (jobId) => {
+				setBusyKey(jobId, true);
+				setError(null);
+				try {
+					await callHost("POST", `${JOBS_URL}/${encodeURIComponent(jobId)}/run`);
+				} catch (err) {
+					setError(err.message);
+				} finally {
+					setBusyKey(jobId, false);
+					await load();
+				}
+			};
+			const runAll = async () => {
+				const ids = pending.map((job) => job.id);
+				if (ids.length === 0) return;
+				setError(null);
+				setBusy((current) => {
+					const next = { ...current, runAll: true, hide: true };
+					for (const id of ids) next[id] = true;
+					return next;
+				});
+				for (const id of ids) {
+					try {
+						await callHost("POST", `${JOBS_URL}/${encodeURIComponent(id)}/run`);
+					} catch (err) {
+						setError(err.message);
+					} finally {
+						setBusyKey(id, false);
+					}
+				}
+				setBusyKey("runAll", false);
+				setBusyKey("hide", false);
+				await load();
+			};
+			const hide = async () => {
+				setBusyKey("hide", true);
+				setError(null);
+				try {
+					await callHost("POST", `${JOBS_URL}?action=dismiss-recovery`, {});
+				} catch (err) {
+					setError(err.message);
+				} finally {
+					setBusyKey("hide", false);
+					await load();
+				}
+			};
+			const rowStyle = { display: "flex", alignItems: "center", gap: "8px", minHeight: "24px" };
+			const titleStyle = { minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
+			const statusStyle = { flex: "none", color: "var(--dsw-alias-label-secondary)" };
+			/** StateDot state and label for a recovered job, mirroring the core card. */
+			const statusOf = (job) => {
+				if (job.lastStatus === "succeeded") return { state: "done", key: "overlay.resumed" };
+				if (job.lastStatus === "failed") return { state: "error", key: "overlay.failed" };
+				if (job.lastStatus === "skipped") return { state: "idle", key: "overlay.skipped" };
+				if (job.lastStatus === "started") return { state: "ongoing", key: "overlay.resuming" };
+				return { state: "idle", key: "overlay.queued" };
+			};
+			const recoveredRows = recovered.map((job) => {
+				const status = statusOf(job);
+				const chat = typeof job.lastSessionId === "string" ? job.lastSessionId : null;
+				const at = typeof job.catchUpAt === "number" ? formatAt(job.catchUpAt, job.timeZone) : null;
+				return el("li", { key: `recovered-${job.id}` },
+					el("div", { style: rowStyle },
+						el(primitives.StateDot, { state: status.state }),
+						chat === null
+							? el("span", { style: titleStyle, title: job.name }, job.name)
+							: el("button", {
+								type: "button",
+								onClick: () => void openChat(chat),
+								title: at === null ? fill(t("overlay.openChat"), { name: job.name }) : `${fill(t("overlay.openChat"), { name: job.name })} · ${at}`,
+								style: {
+									...titleStyle,
+									appearance: "none",
+									background: "none",
+									border: 0,
+									padding: 0,
+									font: "inherit",
+									color: "inherit",
+									textAlign: "left",
+									cursor: "pointer"
+								}
+							}, job.name),
+						el("span", {
+							style: {
+								...statusStyle,
+								...(status.state === "error" ? { color: "var(--dsw-alias-state-error-primary)" } : {})
+							}
+						}, t(status.key))));
+			});
+			const pendingRows = pending.map((job) => {
+				const running = busy[job.id] === true;
+				const times = job.missed.slice(-5).map((at) => formatAt(at, job.timeZone)).filter(Boolean).join(", ");
+				const missedTitle = fill(t("overlay.missedAt"), { times });
+				return el("li", { key: `pending-${job.id}` },
+					el("div", { style: rowStyle },
+						el(primitives.StateDot, { state: "idle" }),
+						el("span", { style: titleStyle, title: `${job.name} · ${missedTitle}` }, job.name),
+						el(primitives.Button, {
+							type: "button",
+							size: "sm",
+							disabled: running || busy.runAll === true || busy.hide === true,
+							onClick: () => void runJob(job.id),
+							title: missedTitle
+						}, running ? t("overlay.running") : t("overlay.run"))));
+			});
+			const body = [
+				el("h3", { style: { margin: 0, fontSize: "14px", fontWeight: 500, lineHeight: "22px" } }, t("overlay.heading")),
+				el("p", { style: { margin: 0, color: "var(--dsw-alias-label-secondary)" } }, t("overlay.hint")),
+				el("ul", {
+					style: {
+						margin: 0,
+						padding: 0,
+						listStyle: "none",
+						display: "flex",
+						flexDirection: "column",
+						gap: "4px",
+						maxHeight: "232px",
+						overflowY: "auto"
+					}
+				}, ...recoveredRows, ...pendingRows),
+				error === null ? null : el("p", { style: { margin: 0, color: "var(--dsw-alias-state-error-primary)" } }, error),
+				el("div", { style: { display: "flex", justifyContent: "flex-end", flexWrap: "wrap", gap: "8px" } },
+					el(primitives.Button, {
+						type: "button",
+						size: "sm",
+						disabled: busy.hide === true,
+						onClick: () => void hide()
+					}, t("overlay.hide")),
+					pending.length === 0 ? null : el(primitives.Button, {
+						type: "button",
+						size: "sm",
+						variant: "primary",
+						disabled: busy.runAll === true || busy.hide === true,
+						onClick: () => void runAll()
+					}, t("overlay.runAll")))
+			];
+			const sectionStyle = { display: "flex", flexDirection: "column", gap: "8px", flex: "none" };
+			// The core card renders `<section class="…_panel">` with its own
+			// children; React keeps its own nodes and leaves this portal's section
+			// alone, so putting it inside the card keeps one visually continuous
+			// panel (the thin divider matches `.section + .section` in that card).
+			if (host !== null) {
+				return reactDom.createPortal(el("section", {
+					"aria-label": t("overlay.heading"),
+					"data-cron-recovery": "1",
+					style: { ...sectionStyle, borderTop: "0.5px solid var(--dsw-alias-border-l1)", paddingTop: "16px" }
+				}, ...body), host);
+			}
+			return el("section", {
+				"aria-label": t("overlay.heading"),
+				"data-cron-recovery": "1",
+				style: {
+					...sectionStyle,
+					position: "absolute",
+					top: "calc(var(--dsh-frame-chrome-top, 0px) + 84px)",
+					right: "16px",
+					zIndex: 900,
+					boxSizing: "border-box",
+					width: "min(320px, calc(100% - 32px))",
+					maxHeight: "calc(100% - var(--dsh-frame-chrome-top, 0px) - 100px)",
+					overflow: "hidden",
+					borderRadius: "var(--dsw-radius-lg)",
+					background: "var(--dsw-alias-bg-layer-2)",
+					color: "var(--dsw-alias-label-primary)",
+					boxShadow: "var(--dsw-shadow-lv3)",
+					fontSize: "13px",
+					lineHeight: "20px",
+					padding: "16px"
+				}
+			}, ...body);
+		}
+		/**
 		* Client plugin body: the sidebar row carrying the clock glyph and the main
 		* panel with the schedule table.
 		* @param ctx - client root context carrying slots, locale, and uiWorkspace.
@@ -1853,6 +2204,16 @@ window.__ModuleLoader__.load({
 				label: () => t("panel.title"),
 				locale: NS
 			}, CronSettingsSection)), "cron-schedule: settings section");
+			// Missed runs join DSH's session-recovery card (see
+			// CronRecoveryOverlay): one overlay entry, portaled into that card when
+			// the card is on screen, standalone otherwise.
+			ctx.effect(() => ctx.slots.inject("shell.overlay", () => ctx.slots.register({
+				name: "shell.overlay",
+				id: OVERLAY_ID,
+				order: 10,
+				locale: NS,
+				inject: () => ({ openChat: (sessionId) => openChat(ctx, sessionId) })
+			}, CronRecoveryOverlay)), "cron-schedule: recovery overlay");
 		}
 		//#endregion
 		exports.apply = apply;

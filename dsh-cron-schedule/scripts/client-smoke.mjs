@@ -32,11 +32,26 @@ const primitivesStub = {
 	Tag: (props) => ({ type: 'Tag', props, children: props.children }),
 	IconChevronDownOutlineRegular: (props) => ({ type: 'IconChevronDownOutlineRegular', props }),
 	Switch: (props) => ({ type: 'Switch', props }),
-	Button: (props) => ({ type: 'Button', props, children: props.children })
+	Button: (props) => ({ type: 'Button', props, children: props.children }),
+	StateDot: (props) => ({ type: 'StateDot', props })
+};
+/**
+ * `react-dom` is required for the recovery overlay's portal into DSH's own
+ * session-recovery card. Outside a browser there is no host element, so the
+ * stub records the calls and returns the element unchanged.
+ */
+const reactDomStub = {
+	createPortal: (element, container) => ({ type: 'Portal', props: { container, element }, children: [element] })
 };
 /** Minimal React stand-in: the bundle only calls createElement/useState/useEffect. */
 const reactStub = {
-	createElement: (type, props, ...children) => ({ type, props, children }),
+	// Like React, a component receives its children in props.children; tree
+	// walkers below use the element's own children array.
+	createElement: (type, props, ...children) => ({
+		type,
+		props: children.length === 0 ? props : { ...(props ?? {}), children: children.length === 1 ? children[0] : children },
+		children
+	}),
 	useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
 	useEffect: () => {},
 	useCallback: (fn) => fn,
@@ -106,6 +121,7 @@ const moduleShim = { exports: {} };
 factory(
 	(specifier) => {
 		if (specifier === 'react') return reactStub;
+		if (specifier === 'react-dom') return reactDomStub;
 		if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitivesStub;
 		throw new Error(`unexpected require(${specifier})`);
 	},
@@ -120,6 +136,7 @@ ok('module id matches the package', captured?.id === 'dsh-cron-schedule', captur
 const host = fakeContext();
 const exportsObject = captured.factory((specifier) => {
 	if (specifier === 'react') return reactStub;
+	if (specifier === 'react-dom') return reactDomStub;
 	if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitivesStub;
 	throw new Error(`unexpected require(${specifier})`);
 });
@@ -146,8 +163,8 @@ ok('main panel declares the copy namespace', main?.options.locale === 'cronSched
 ok('sidebar label is a thunk (follows locale)', typeof sidebar?.options.label === 'function');
 ok('sidebar has a component', typeof sidebar?.component === 'function');
 ok('main has a component', typeof main?.component === 'function');
-// Sidebar row + main panel + the Settings page.
-ok('exactly three registrations', host.registrations.length === 3, String(host.registrations.length));
+// Sidebar row + main panel + the Settings page + the recovery overlay.
+ok('exactly four registrations', host.registrations.length === 4, String(host.registrations.length));
 const settingsRow = host.registrations.find((entry) => entry.options.name === 'settings.section');
 ok('plugin settings section registered', settingsRow !== undefined);
 // DSH 0.3.0-rc.3 removes the Settings → Plugins tab and renders a plugin's own
@@ -156,6 +173,18 @@ ok('plugin settings section registered', settingsRow !== undefined);
 ok('section id is the settings namespace', settingsRow?.options.id === 'cron-schedule', settingsRow?.options.id);
 ok('section label is a thunk (follows locale)', typeof settingsRow?.options.label === 'function');
 ok('section has a component', typeof settingsRow?.component === 'function');
+// Missed runs join the session-recovery overlay DSH shows after a restart:
+// one `shell.overlay` entry, portaled into the core recovery card when it is
+// on screen (`CronRecoveryOverlay`), standalone otherwise.
+const overlayRow = host.registrations.find((entry) => entry.options.name === 'shell.overlay');
+ok('recovery overlay registered on shell.overlay', overlayRow !== undefined);
+ok('overlay id is the plugin-scoped recovery id', overlayRow?.options.id === 'cron-schedule.recovery', overlayRow?.options.id);
+ok('overlay declares the copy namespace', overlayRow?.options.locale === 'cronSchedule');
+ok('overlay has a component', typeof overlayRow?.component === 'function');
+const overlayInject = overlayRow?.options.inject;
+ok('overlay declares an inject factory', typeof overlayInject === 'function');
+ok('overlay inject exposes openChat', typeof overlayInject?.().openChat === 'function');
+ok('overlay source portals into the recovery card', source.includes('reactDom.createPortal') && source.includes('RECOVERY_MODULE'));
 
 // --- the picker bridge the panel is injected with ---
 const injected = main?.options.inject;
@@ -237,7 +266,10 @@ for (const required of [
 	'settings.expand', 'settings.collapse', 'settings.allowedModelsLegend',
 	'column.name', 'column.when', 'column.next', 'column.workspace', 'column.actions',
 	'job.run', 'job.edit', 'job.editing', 'job.updated', 'job.delete', 'job.enable', 'job.disable', 'job.openFailed',
-	'missed.title', 'missed.hint', 'missed.run', 'missed.dismiss'
+	'missed.title', 'missed.hint', 'missed.run', 'missed.dismiss',
+	'overlay.heading', 'overlay.hint', 'overlay.resumed', 'overlay.resuming', 'overlay.skipped',
+	'overlay.failed', 'overlay.queued', 'overlay.run', 'overlay.running', 'overlay.runAll', 'overlay.hide',
+	'overlay.openChat', 'overlay.missedAt'
 ]) {
 	ok(`copy has ${required}`, enKeys.includes(required) && zhKeys.includes(required) && ruKeys.includes(required));
 }
@@ -263,7 +295,8 @@ ok('panel has a preset selector', source.includes('PRESETS.map'));
 ok('panel has a workspace dropdown', source.includes('form.pickExisting'));
 ok('panel has the OS folder picker button', source.includes('form.browse'));
 ok('panel keeps the host error message', source.includes('payload?.error'));
-ok('panel does not require any non-react package', !/require\((?!["']react["'])/.test(source.replace(/\brequire\("react"\)/g, 'require("react")')) || source.includes('require("react")'));
+ok('panel requires only react, react-dom and the UI primitives',
+	!/require\((?!["'](?:react|react-dom|@deepseek-ai\/dsh-client-ui-primitives)["'])/.test(source));
 
 // --- the human-only catch-up switch ---
 ok('form renders the catch-up checkbox', source.includes('type: "checkbox"'));
@@ -389,7 +422,7 @@ try {
 }
 ok('a duplicate russian pack does not break apply', duplicateError === undefined, String(duplicateError?.message ?? ''));
 ok('the dictionaries still register after a duplicate pack', duplicate.dictionaries.some((entry) => entry.ns === 'cronSchedule' && entry.dicts.ru !== undefined));
-ok('the panel still registers after a duplicate pack', duplicate.registrations.length === 3, String(duplicate.registrations.length));
+ok('the panel still registers after a duplicate pack', duplicate.registrations.length === 4, String(duplicate.registrations.length));
 
 console.log('client wiring OK');
 console.log(`  module id : ${captured.id}`);
@@ -469,16 +502,23 @@ const cannedJobs = [
 ];
 /** The mutable Host answer: pressing Run must change what the next GET returns. */
 let jobsState = cannedJobs.map((job) => ({ ...job }));
+/** Every request the components made, so the overlay's buttons can be checked. */
+const fetchLog = [];
 globalThis.fetch = async (url, init) => {
 	const text = String(url);
 	const method = init?.method ?? 'GET';
+	fetchLog.push(`${method} ${text}`);
 	if (method === 'POST' && /\/jobs\/[^/?]+\/run$/.test(text)) {
 		const id = decodeURIComponent(text.split('/jobs/')[1].split('/run')[0]);
 		jobsState = jobsState.map((job) => (job.id === id
-			? { ...job, missed: [], lastStatus: 'succeeded', lastSessionId: 'chat-missed' }
+			? { ...job, missed: [], catchUpAt: Date.now(), lastStatus: 'succeeded', lastSessionId: 'chat-missed' }
 			: job));
 		const job = jobsState.find((entry) => entry.id === id);
 		return { ok: true, status: 200, async json() { return { ok: true, job, sessionId: job?.lastSessionId ?? null, lastStatus: job?.lastStatus ?? null }; } };
+	}
+	if (method === 'POST' && text.includes('action=dismiss-recovery')) {
+		jobsState = jobsState.map((job) => ({ ...job, missed: [], catchUpAt: null }));
+		return { ok: true, status: 200, async json() { return { ok: true, jobs: jobsState }; } };
 	}
 	const payload = text.includes('/chats') ? { chats: [] }
 		: text.includes('/settings') ? { allowedModels: [], models: [], default: null }
@@ -540,6 +580,18 @@ const treeText = (node) => {
 	});
 	return parts.join('\n');
 };
+/**
+ * Every element of a tree with function components expanded — needed for
+ * widgets such as `primitives.Button`, whose stub keeps the props on the
+ * produced node rather than on the component that rendered it.
+ */
+function allNodes(node) {
+	const out = [];
+	walk(node, (entry) => {
+		if (entry !== null && typeof entry === 'object') out.push(entry);
+	});
+	return out;
+}
 const propBag = {
 	useWorkspaces: (selector) => {
 		const snapshot = { items: [], archivedSessionIds: ['job-gated-chat-archived'], state: 'ready', phase: 'ready', error: null };
@@ -686,6 +738,116 @@ const plainTree = await render(formElement.type, { ...formElement.props, job: ca
 const plainText = treeText(plainTree);
 ok('a plain timer shows no gate settings', !plainText.includes('form.gateFile') && !plainText.includes('form.gateHeading'));
 ok('the gate box is clear for a plain timer', gateBoxOf(plainTree)?.props.checked === false);
+
+// --- the recovery overlay: missed runs in DSH's session-recovery card ---
+// The Host's timer records which runs were missed while DSH was off; jobs that
+// resumed automatically carry `catchUpAt`, jobs still waiting keep `missed`.
+// The overlay joins DSH's own recovery card, so a person sees the resumed chats
+// and the schedules that need a press in one panel.
+const overlayJob = (extra) => ({
+	id: 'job', name: 'Job', expression: '0 * * * *', timeZone: 'UTC', workspacePath: '/tmp/p',
+	prompt: 'p', enabled: true, missed: [], catchUpAt: null, lastStatus: 'succeeded', lastSessionId: null, ...extra
+});
+const overlayJobs = [
+	overlayJob({ id: 'recovered-done', name: 'Auto resumed', catchUpAt: 1700000000000, lastStatus: 'succeeded', lastSessionId: 'chat-auto' }),
+	overlayJob({ id: 'recovered-running', name: 'Auto running', catchUpAt: 1700000000000, lastStatus: 'started' }),
+	overlayJob({ id: 'recovered-failed', name: 'Auto failed', catchUpAt: 1700000000000, lastStatus: 'failed', lastError: 'boom' }),
+	overlayJob({ id: 'pending-a', name: 'Pending one', missed: [1700000000000], lastStatus: 'succeeded' }),
+	overlayJob({ id: 'pending-b', name: 'Pending two', missed: [1700000000000, 1700003600000], catchUpAt: undefined }),
+	overlayJob({ id: 'off-job', name: 'Disabled job', enabled: false, missed: [1700000000000] })
+];
+jobsState = overlayJobs.map((job) => ({ ...job }));
+const overlayT = (key, values) => (values === undefined ? key : `${key} ${JSON.stringify(values)}`);
+let overlayTree;
+let overlayError;
+try {
+	overlayTree = await render(overlayRow.component, { t: overlayT, openChat: async () => true });
+} catch (error) {
+	overlayError = error;
+}
+ok('the recovery overlay renders without throwing', overlayError === undefined, String(overlayError?.stack ?? '').split('\n').slice(0, 3).join(' | '));
+const overlayText = treeText(overlayTree);
+ok('the overlay has its own heading and hint', overlayText.includes('overlay.heading') && overlayText.includes('overlay.hint'), overlayText.slice(0, 300));
+ok('auto-resumed jobs are listed', overlayText.includes('Auto resumed') && overlayText.includes('Auto running') && overlayText.includes('Auto failed'));
+ok('resumed jobs use the recovery card state labels',
+	overlayText.includes('overlay.resumed') && overlayText.includes('overlay.resuming') && overlayText.includes('overlay.failed'),
+	overlayText.slice(0, 500));
+ok('jobs waiting for a press are listed', overlayText.includes('Pending one') && overlayText.includes('Pending two'));
+ok('disabled jobs never appear', !overlayText.includes('Disabled job'));
+// One Run per pending job, one Run all, one Hide.
+const buttonLabel = (node) => (Array.isArray(node.children) ? node.children.join('') : String(node.children ?? ''));
+const overlayButtons = allNodes(overlayTree).filter((node) => node?.type === 'Button' && typeof node.props?.onClick === 'function');
+const runButtons = overlayButtons.filter((node) => buttonLabel(node) === 'overlay.run');
+ok('each pending job gets a Run button', runButtons.length === 2, String(runButtons.length));
+ok('a pending job shows when it was missed', allNodes(overlayTree).some((node) => typeof node?.props?.title === 'string' && node.props.title.startsWith('overlay.missedAt')), 'no missed title');
+ok('the overlay offers Run all', overlayButtons.some((node) => buttonLabel(node) === 'overlay.runAll'));
+ok('the overlay offers Hide', overlayButtons.some((node) => buttonLabel(node) === 'overlay.hide'));
+ok('a recovered job opens its chat', allNodes(overlayTree).some((node) => node?.type === 'button' && typeof node.props?.onClick === 'function'), 'no chat button');
+// Pressing Run posts to the Host, moves the job to "resumed", and refreshes.
+if (runButtons.length > 0) {
+	runButtons[0].props.onClick();
+	await new Promise((resolve) => setTimeout(resolve, 20));
+}
+ok('pressing Run posts to the run endpoint', fetchLog.includes('POST /api/cron-schedule/jobs/pending-a/run'), fetchLog.slice(-4).join(' | '));
+ok('the Host cleared the missed list of the job that ran',
+	(jobsState.find((job) => job.id === 'pending-a')?.missed ?? []).length === 0
+	&& typeof jobsState.find((job) => job.id === 'pending-a')?.catchUpAt === 'number');
+const overlayAfterRun = treeText(await render(overlayRow.component, { t: overlayT, openChat: async () => true }));
+ok('after Run the job reads as resumed', overlayAfterRun.includes('Pending one') && overlayAfterRun.includes('overlay.resumed'));
+ok('after Run only one pending job is left', allNodes(await render(overlayRow.component, { t: overlayT, openChat: async () => true }))
+	.filter((node) => node?.type === 'Button' && buttonLabel(node) === 'overlay.run').length === 1);
+// Hide posts the recovery dismiss, which clears both missed lists and markers.
+const hideButton = overlayButtons.find((node) => buttonLabel(node) === 'overlay.hide');
+if (hideButton !== undefined) {
+	hideButton.props.onClick();
+	await new Promise((resolve) => setTimeout(resolve, 20));
+}
+ok('pressing Hide posts the recovery dismiss', fetchLog.includes('POST /api/cron-schedule/jobs?action=dismiss-recovery'));
+const overlayAfterHide = treeText(await render(overlayRow.component, { t: overlayT, openChat: async () => true }));
+ok('after Hide the overlay renders nothing', overlayAfterHide === '', overlayAfterHide.slice(0, 200));
+ok('Hide cleared every marker in the Host answer',
+	jobsState.every((job) => (job.missed ?? []).length === 0 && job.catchUpAt == null));
+
+// --- the portal path: inside DSH's recovery card when that card is on screen ---
+// In the browser the core card marks its anchor with the package that registered
+// it; the overlay portals its section into the card's <section> then, so the
+// person sees ONE panel. Outside a browser the component falls back to its own
+// floating card (the render above).
+jobsState = overlayJobs.map((job) => ({ ...job }));
+const fakeSection = { type: 'fake-core-section' };
+const fakeAnchor = {
+	getAttribute: (name) => (name === 'data-plugin' ? '@deepseek-ai/dsh-session-auto-resume' : null),
+	querySelector: (selector) => (selector === 'section' ? fakeSection : null)
+};
+const fakeOverlayRoot = {
+	querySelectorAll: (selector) => (selector === '[data-slot-item]' ? [fakeAnchor] : [])
+};
+const fakeDocument = {
+	querySelector: (selector) => (selector === '[data-shell-overlay]' ? fakeOverlayRoot : null),
+	addEventListener: () => {},
+	removeEventListener: () => {},
+	visibilityState: 'visible'
+};
+globalThis.document = fakeDocument;
+globalThis.MutationObserver = class {
+	observe() {}
+	disconnect() {}
+};
+globalThis.window.addEventListener = () => {};
+globalThis.window.removeEventListener = () => {};
+let portalTree;
+try {
+	portalTree = await render(overlayRow.component, { t: overlayT, openChat: async () => true });
+} catch (error) {
+	ok('the portal path renders without throwing', false, String(error?.stack ?? '').split('\n').slice(0, 3).join(' | '));
+}
+const portals = allNodes(portalTree).filter((node) => node?.type === 'Portal');
+ok('the overlay portals into the core recovery card', portals.length === 1 && portals[0].props.container === fakeSection, `portals=${portals.length}`);
+ok('the portaled section keeps the overlay content', treeText(portalTree).includes('overlay.heading') && treeText(portalTree).includes('Auto resumed'));
+delete globalThis.document;
+delete globalThis.MutationObserver;
+delete globalThis.window.addEventListener;
+delete globalThis.window.removeEventListener;
 
 console.log(`\nclient: pass=${pass} fail=${fail}`);
 process.exit(fail === 0 ? 0 : 1);

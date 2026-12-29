@@ -1,6 +1,9 @@
 # Local scratch: verification scripts, minted cookies, screenshots.
 .scratch/
 
+# Local browser profile used by verification probes (cookies, cache).
+.brprobe/
+
 # Editor and OS noise.
 .DS_Store
 *.swp

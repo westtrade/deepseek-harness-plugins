@@ -151,14 +151,30 @@ try {
 	// Re-enabling starts from a clean slate: the disabled period is not replayed.
 	const reenabled = normalizeJob({ enabled: true }, disabledEdit, NOW);
 	ok('re-enabling does not resurrect the old list', reenabled.missed.length === 0, JSON.stringify(reenabled.missed));
+	// The recovery marker is run bookkeeping: an edit keeps the recorded one,
+	// input can never set it, and disabling the job drops it.
+	const markerEdit = normalizeJob({ catchUpAt: NOW + 1 }, { ...base, catchUpAt: NOW }, NOW);
+	ok('an edit keeps the recovery marker', markerEdit.catchUpAt === NOW, String(markerEdit.catchUpAt));
+	ok('input cannot set a recovery marker', normalizeJob({ catchUpAt: NOW + 5 }, base, NOW).catchUpAt === undefined, String(normalizeJob({ catchUpAt: NOW + 5 }, base, NOW).catchUpAt));
+	const markerDisabled = normalizeJob({ enabled: false }, { ...base, catchUpAt: NOW }, NOW);
+	ok('disabling a job drops the recovery marker', markerDisabled.catchUpAt === undefined, String(markerDisabled.catchUpAt));
 
 	// The same rule applies to a record read back from disk.
 	const reviveDir = await mkdtemp(path.join(tmpdir(), 'cron-revive-'));
 	const reviveFile = path.join(reviveDir, 'cron.json');
-	await writeFile(reviveFile, JSON.stringify({ version: 1, settings: { allowedModels: [] }, jobs: [{ ...disabledEdit, enabled: false, missed: [NOW - 3600e3] }] }), 'utf8');
+	await writeFile(reviveFile, JSON.stringify({
+		version: 1,
+		settings: { allowedModels: [] },
+		jobs: [
+			{ ...disabledEdit, enabled: false, missed: [NOW - 3600e3] },
+			{ ...base, id: 'revived-recovery', enabled: true, catchUpAt: NOW - 1000 }
+		]
+	}), 'utf8');
 	const revived = await openJobStore({ file: reviveFile, now: () => NOW });
 	const revivedJob = revived.list()[0];
 	ok('a disabled job read from disk drops its missed list', revivedJob.missed.length === 0, JSON.stringify(revivedJob.missed));
+	ok('a disabled job read from disk drops its recovery marker', revivedJob.catchUpAt === undefined, String(revivedJob.catchUpAt));
+	ok('a recovery marker round-trips on disk', revived.get('revived-recovery')?.catchUpAt === NOW - 1000, String(revived.get('revived-recovery')?.catchUpAt));
 	await revived.flush();
 
 	// --- run history bound ---
@@ -254,6 +270,14 @@ try {
 	ok('runNow clears the missed list', schedStore.get(dueJob.id).missed.length === 0, JSON.stringify(schedStore.get(dueJob.id).missed));
 	ok('runNow still records the success', schedStore.get(dueJob.id).lastStatus === 'succeeded', String(schedStore.get(dueJob.id).lastStatus));
 	ok('runNow keeps the run history', schedStore.get(dueJob.id).runs.length > 0);
+	// A manual run that answers missed times is a recovery, so the job joins
+	// the "Продолжен" report; an ordinary manual run without missed times
+	// must not leave a stale recovery marker behind.
+	ok('a manual run that answered missed runs carries a recovery marker', schedStore.get(dueJob.id).catchUpAt === clock, String(schedStore.get(dueJob.id).catchUpAt));
+	ok('the view reports the recovery instant', jobView(schedStore.get(dueJob.id), 'ru', clock).catchUpAt === clock);
+	await scheduler.runNow(dueJob.id);
+	ok('the next ordinary run clears the recovery marker', schedStore.get(dueJob.id).catchUpAt === undefined, String(schedStore.get(dueJob.id).catchUpAt));
+	ok('the view reports no recovery marker after an ordinary run', jobView(schedStore.get(dueJob.id), 'ru', clock).catchUpAt === null);
 
 	// A gate skip is still an answer to the banner: the person pressed Run, so
 	// the notice clears even when the column was empty and no model started.
@@ -274,6 +298,7 @@ try {
 	ok('a skipped manual run clears the missed list too', afterSkip.missed.length === 0, JSON.stringify(afterSkip.missed));
 	ok('a skipped manual run is recorded as skipped', afterSkip.lastStatus === 'skipped', String(afterSkip.lastStatus));
 	ok('a skipped manual run explains itself', String(afterSkip.lastNote).includes('Incoming'), String(afterSkip.lastNote));
+	ok('a skipped recovery run still carries the marker', afterSkip.catchUpAt === clock, String(afterSkip.catchUpAt));
 
 	// A long delay is clamped to what setTimeout can represent. The soonest job
 	// wins the single timer, so the far-future job needs a store of its own.
@@ -321,6 +346,15 @@ try {
 	await scheduler.dismissMissed(dueJob.id);
 	ok('dismissMissed clears the list', schedStore.get(dueJob.id).missed.length === 0);
 
+	// dismissRecovery is the "Скрыть" button of the recovery report: it clears
+	// every job's missed occurrences and every recovery marker at once.
+	await schedStore.update(dueJob.id, (job) => ({ ...job, missed: [clock - 3600e3], catchUpAt: clock - 1000 }));
+	await schedStore.put({ ...dueJob, id: 'second-recovery', missed: [clock - 3600e3], catchUpAt: clock - 500 });
+	await scheduler.dismissRecovery();
+	ok('dismissRecovery clears the missed list', schedStore.get(dueJob.id).missed.length === 0, JSON.stringify(schedStore.get(dueJob.id).missed));
+	ok('dismissRecovery clears the recovery marker', schedStore.get(dueJob.id).catchUpAt === undefined, String(schedStore.get(dueJob.id).catchUpAt));
+	ok('dismissRecovery reaches every job', schedStore.get('second-recovery').missed.length === 0 && schedStore.get('second-recovery').catchUpAt === undefined);
+
 	// --- autoCatchUp: replay after a restart, but only when the box is ticked ---
 	// Both jobs are given the same overdue instant; only the flagged one may run
 	// on start, and the unflagged one must keep its missed list for the panel.
@@ -352,9 +386,16 @@ try {
 		ok('the flagged job was launched exactly once', launched.filter((id) => id === 'flagged').length === 1);
 		ok('the catch-up ran the task, not the missed replay', catchStore.get('flagged').lastStatus === 'succeeded' || catchStore.get('flagged').lastStatus === 'started', String(catchStore.get('flagged').lastStatus));
 		ok('the flagged job has no pending missed list left', catchStore.get('flagged').missed.length === 0, JSON.stringify(catchStore.get('flagged').missed));
-		ok('the unflagged job keeps its missed list for the panel', catchStore.get('asking').missed.length > 0, JSON.stringify(catchStore.get('asking').missed));
-		ok('the unflagged job did not run', catchStore.get('asking').lastStatus === undefined, String(catchStore.get('asking').lastStatus));
-		await catchScheduler.stop();
+	ok('the unflagged job keeps its missed list for the panel', catchStore.get('asking').missed.length > 0, JSON.stringify(catchStore.get('asking').missed));
+	ok('the unflagged job did not run', catchStore.get('asking').lastStatus === undefined, String(catchStore.get('asking').lastStatus));
+	// The scheduled run answered the missed times, so the recovery report can
+	// show this job as "Продолжен"; the job that never ran stays without a marker.
+	ok('the caught-up job carries a recovery marker', catchStore.get('flagged').catchUpAt === NOW, String(catchStore.get('flagged').catchUpAt));
+	ok('the job that did not run has no recovery marker', catchStore.get('asking').catchUpAt === undefined, String(catchStore.get('asking').catchUpAt));
+	ok('the recovery marker is in the job view', jobView(catchStore.get('flagged'), 'ru', NOW).catchUpAt === NOW);
+	ok('dismissRecovery clears the caught-up marker', await catchScheduler.dismissRecovery().then(() => catchStore.get('flagged').catchUpAt === undefined));
+	ok('dismissRecovery clears the waiting job missed list too', catchStore.get('asking').missed.length === 0, JSON.stringify(catchStore.get('asking').missed));
+	await catchScheduler.stop();
 
 		// A flagged job with nothing missed must not fire spuriously at start.
 		const quietStore = await openJobStore({ file: path.join(catchDir, 'quiet.json') });

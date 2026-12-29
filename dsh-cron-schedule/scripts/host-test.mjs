@@ -1098,6 +1098,68 @@ try {
 	ok('re-read sees the past due time', revived.nextRunAt === past);
 	ok('re-read sees two missed runs', revived.missed.length === 2);
 
+	// --- the recovery report: a startup catch-up marks the job, Hide clears it ---
+	// Replay the real restart: a flagged job with a due time in the past and a
+	// waiting job. Starting the plugin catches the first one up and records the
+	// marker the overlay reads; pressing Run answers the second; "Скрыть"
+	// clears every marker through the route.
+	const recoveryDir = await mkdtemp(path.join(tmpdir(), 'cron-recovery-'));
+	try {
+		const recoveryStore = path.join(recoveryDir, 'cron.json');
+		const pastInstant = Date.now() - 3 * 3600e3;
+		const seedJob = (id, name, extra) => ({
+			id,
+			name,
+			expression: '0 * * * *',
+			timeZone: 'UTC',
+			workspacePath: path.join(recoveryDir, 'proj'),
+			prompt: 'p',
+			enabled: true,
+			createdAt: pastInstant,
+			updatedAt: pastInstant,
+			nextRunAt: pastInstant,
+			missed: [pastInstant - 3600e3],
+			...extra
+		});
+		await writeFile(recoveryStore, JSON.stringify({
+			version: 1,
+			settings: { allowedModels: [] },
+			jobs: [
+				seedJob('cron-recovered', 'Догон', { autoCatchUp: true }),
+				seedJob('cron-waiting', 'Ждёт', { autoCatchUp: false })
+			]
+		}));
+		const recoveryHost = fakeContext();
+		await apply(recoveryHost.ctx, { storePath: recoveryStore, enabled: true, locale: 'ru' });
+		recoveryHost.seal();
+		await new Promise((resolve) => setImmediate(resolve));
+		const recoveryJobsRoute = recoveryHost.routes.get('exact:/api/cron-schedule/jobs');
+		const recoveryJobRoute = recoveryHost.routes.get('prefix:/api/cron-schedule/jobs');
+		const recoveryList = await call(recoveryJobsRoute.handler, 'GET', '/api/cron-schedule/jobs');
+		const recoveredView = recoveryList.body.jobs.find((entry) => entry.id === 'cron-recovered');
+		const waitingView = recoveryList.body.jobs.find((entry) => entry.id === 'cron-waiting');
+		ok('a caught-up job is listed as recovered', typeof recoveredView?.catchUpAt === 'number', JSON.stringify(recoveredView?.catchUpAt));
+		ok('a caught-up job is recorded as succeeded', recoveredView?.lastStatus === 'succeeded', String(recoveredView?.lastStatus));
+		ok('a waiting job has no recovery marker', waitingView?.catchUpAt === null, JSON.stringify(waitingView?.catchUpAt));
+		ok('a waiting job keeps its missed times for the report', (waitingView?.missed ?? []).length > 0, JSON.stringify(waitingView?.missed));
+		// A manual Run answers the waiting job and marks it recovered too.
+		const waitingRun = await call(recoveryJobRoute.handler, 'POST', '/api/cron-schedule/jobs/cron-waiting/run');
+		ok('a manual run of a waiting job succeeds', waitingRun.status === 200 && typeof waitingRun.body.job?.catchUpAt === 'number', `${waitingRun.status} ${JSON.stringify(waitingRun.body.job?.catchUpAt)}`);
+		ok('the manual run cleared its missed list', waitingRun.body.job.missed.length === 0, JSON.stringify(waitingRun.body.job.missed));
+		// Hide: one request drops every marker and every missed list.
+		const hidden = await call(recoveryJobsRoute.handler, 'POST', '/api/cron-schedule/jobs?action=dismiss-recovery', {});
+		ok('dismiss-recovery answers 200', hidden.status === 200, String(hidden.status));
+		ok('dismiss-recovery clears every recovery marker', hidden.body.jobs.every((entry) => entry.catchUpAt === null), JSON.stringify(hidden.body.jobs.map((entry) => entry.catchUpAt)));
+		ok('dismiss-recovery clears every missed list', hidden.body.jobs.every((entry) => entry.missed.length === 0));
+		ok('dismiss-recovery persists', JSON.parse(await readFile(recoveryStore, 'utf8')).jobs.every((entry) => entry.catchUpAt === undefined && entry.missed.length === 0));
+		// The manifest tells the agent which field carries the marker and how to hide it.
+		const recoveryManifest = await call(recoveryHost.routes.get('exact:/api/cron-schedule/manifest').handler, 'GET', '/api/cron-schedule/manifest');
+		ok('manifest lists the catchUpAt field', recoveryManifest.body.fields?.includes('catchUpAt') === true, JSON.stringify(recoveryManifest.body.fields));
+		ok('manifest documents dismiss-recovery', JSON.stringify(recoveryManifest.body.endpoints).includes('dismiss-recovery'));
+	} finally {
+		await rm(recoveryDir, { recursive: true, force: true });
+	}
+
 	// --- delete ---
 	const removed = await call(jobRoute.handler, 'DELETE', `/api/cron-schedule/jobs/${encodeURIComponent(job.id)}`);
 	ok('delete 200', removed.status === 200);

@@ -508,6 +508,13 @@ export async function apply(ctx, config = {}) {
 			}
 			const action = url.searchParams.get('action');
 			const body = await readJson(req);
+			if (action === 'dismiss-recovery') {
+				// "Скрыть" on the recovery report: drop every job's missed
+				// occurrences and catch-up markers without starting anything.
+				await scheduler.dismissRecovery();
+				sendJson(res, 200, { ok: true, jobs: store.list().map(view) });
+				return;
+			}
 			if (action === 'dismiss-missed') {
 				const id = String(body.id ?? '');
 				if (store.get(id) === undefined) throw new JobInputError('unknown job id', 'id');
@@ -892,12 +899,12 @@ export async function apply(ctx, config = {}) {
 				sessionId: 'string | null — bind an existing chat (from cron_chats); ignored while alwaysNewChat is on',
 				autoCatchUp: 'boolean — HUMAN ONLY: replay runs missed while DSH was down (the AI tools drop this field)'
 			},
-			fields: ['id', 'name', 'expression', 'description', 'timeZone', 'workspacePath', 'prompt', 'initialPrompt', 'gate', 'enabled', 'alwaysNewChat', 'overdue', 'missed', 'sessionId', 'nextRunAt', 'lastStatus', 'lastSessionId', 'lastError', 'lastNote'],
+			fields: ['id', 'name', 'expression', 'description', 'timeZone', 'workspacePath', 'prompt', 'initialPrompt', 'gate', 'enabled', 'alwaysNewChat', 'overdue', 'missed', 'catchUpAt', 'sessionId', 'nextRunAt', 'lastStatus', 'lastSessionId', 'lastError', 'lastNote'],
 			lastStatus: ['started', 'succeeded', 'skipped', 'failed'],
 			endpoints: [
 				{ method: 'GET', path: MANIFEST_PATH, humanOnly: false, purpose: 'this description' },
 				{ method: 'GET', path: JOBS_PATH, humanOnly: false, purpose: 'list schedules with their next run and last outcome' },
-				{ method: 'POST', path: JOBS_PATH, humanOnly: false, purpose: 'create a schedule; ?action=dismiss-missed { id } clears missed runs' },
+				{ method: 'POST', path: JOBS_PATH, humanOnly: false, purpose: 'create a schedule; ?action=dismiss-missed { id } clears one job\'s missed runs; ?action=dismiss-recovery clears every missed run and catch-up marker' },
 				{ method: 'GET', path: `${JOB_PATH_PREFIX}<id>`, humanOnly: false, purpose: 'read one schedule' },
 				{ method: 'POST', path: `${JOB_PATH_PREFIX}<id>/run`, humanOnly: false, purpose: 'run now, out of band; clears the missed-runs notice; answers sessionId/lastStatus of that run' },
 				{ method: 'POST', path: `${JOB_PATH_PREFIX}<id>`, humanOnly: false, purpose: 'patch a schedule (any subset of the job fields) or toggle enabled' },
@@ -913,7 +920,8 @@ export async function apply(ctx, config = {}) {
 				'Schedules are open to any caller: list, create, edit, run and delete all work for the AI too. Human-only: raising autoCatchUp (400 unless a signed browser session) and the model allow-list (POST …/settings).',
 				'Error answers are { error, field? }; a rejected field names itself in `field`.',
 				'Every run is synchronous from the route: when POST …/run answers, job.lastStatus is started | succeeded | failed and job.lastSessionId names the chat the run reached.',
-				'Running a job by hand (POST …/run or cron_run) also clears its missed list: pressing Run answers the "runs were missed while DSH was off" notice, so the notice goes away even when the gate then skips the run.'
+				'Running a job by hand (POST …/run or cron_run) also clears its missed list: pressing Run answers the "runs were missed while DSH was off" notice, so the notice goes away even when the gate then skips the run.',
+				'catchUpAt is the instant of the first catch-up run that answered missed runs in this process (an automatic startup replay or a manual Run). The recovery report shows those jobs as "Продолжен" until the report is hidden (dismiss-recovery) or the schedule fires normally again.'
 			]
 		});
 	};
